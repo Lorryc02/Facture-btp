@@ -21,6 +21,11 @@ contextBridge.exposeInMainWorld('devisPro', {
   lireBrouillon: () => appeler('brouillon:lire'),
   ecrireBrouillon: (brouillon) => appeler('brouillon:ecrire', brouillon),
 
+  // Données de gestion : salaires, dépenses et gaz (userData/gestion/*.json)
+  lireGestion: (nom) => appeler('gestion:lire', nom),
+  ecrireGestion: (nom, donnees) => appeler('gestion:ecrire', nom, donnees),
+  exporterSauvegarde: () => appeler('sauvegarde:exporter'),
+
   // Réglages (userData/settings.json)
   lireReglages: () => appeler('reglages:lire'),
   ecrireReglages: (reglages) => appeler('reglages:ecrire', reglages),
@@ -52,6 +57,8 @@ contextBridge.exposeInMainWorld('devisPro', {
     infos: () => appeler('selftest:infos'),
     exporter: (nomFichier) => appeler('selftest:exporter', nomFichier),
     taper: (texte) => appeler('selftest:taper', texte),
+    repondre: (choix) => appeler('selftest:repondre', choix),
+    ecran: (nom) => appeler('selftest:ecran', nom),
     terminer: (rapport) => appeler('selftest:terminer', rapport)
   }
 });

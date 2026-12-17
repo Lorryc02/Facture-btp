@@ -29,7 +29,12 @@
     numero: $('#champ-numero'),
     objet: $('#champ-objet'),
     tableau: $('#tableau'),
+    colonnes: $('#colonnes-tableau'),
+    enteteTableau: $('#entete-tableau'),
     corps: $('#corps-lignes'),
+    introduction: $('#champ-introduction'),
+    remarque: $('#champ-remarque'),
+    blocRemarque: $('#bloc-remarque'),
     blocFin: $('#bloc-fin'),
     paiements: $('#paiements'),
     titreModalites: $('#titre-modalites'),
@@ -40,6 +45,8 @@
     modalitesMasquees: $('#modalites-masquees'),
     alertes: $('#alertes-ecran'),
     arretePhrase: $('#arrete-phrase'),
+    arreteDebut: $('#arrete-debut'),
+    arreteLettres: $('#arrete-lettres'),
     arreteChiffres: $('#arrete-chiffres'),
     zoneSignature: $('#zone-signature'),
     cachet: $('#cachet'),
@@ -66,7 +73,6 @@
   const formaterPrixOuVide = (pu) => (pu === null ? '' : Calc.formaterMontant(pu));
   const libelleType = (type) => (type === 'devis' ? 'Devis' : 'Facture');
 
-  let minuterieNotification = null;
 
   /**
    * Affiche une notification en bas de la fenêtre.
@@ -75,22 +81,7 @@
    * @param {{libelle: string, action: Function}} [bouton]
    */
   function notifier(message, genre, bouton) {
-    const n = el.notification;
-    n.className = 'notification ' + (genre || 'info');
-    $('.texte', n).textContent = message;
-    const b = $('.action', n);
-    b.hidden = !bouton;
-    b.onclick = null;
-    if (bouton) {
-      b.textContent = bouton.libelle;
-      b.onclick = () => {
-        n.hidden = true;
-        bouton.action();
-      };
-    }
-    n.hidden = false;
-    clearTimeout(minuterieNotification);
-    minuterieNotification = setTimeout(() => { n.hidden = true; }, bouton ? 8000 : 4000);
+    UI.notifier(message, genre, bouton); // une seule notification pour toute l'application (ui.js)
   }
 
   /** Question native avec boutons en français ; renvoie l'index du bouton choisi. */
@@ -102,69 +93,208 @@
   // Éléments fixes : en-tête, cachet, unités
   // ===========================================================================
 
+  /** En-tête et cachet de l'entreprise : ceux des réglages (« Mon entreprise »), sinon emetteur.js. */
+  function entreprise() {
+    const e = reglages.entreprise || {};
+    const lignes = (v, defaut) => (Array.isArray(v) && v.length ? v.map(String) : defaut.slice());
+    return {
+      nom: typeof e.nom === 'string' ? e.nom : Emetteur.nom,
+      lignes: lignes(e.lignes, Emetteur.lignes),
+      cachetNom: typeof e.cachetNom === 'string' ? e.cachetNom : Emetteur.cachet.nom,
+      cachetLignes: lignes(e.cachetLignes, Emetteur.cachet.lignes)
+    };
+  }
+
+  function construireEntete() {
+    const ent = entreprise();
+    el.emetteur.replaceChildren(creer('div', 'nom', ent.nom));
+    ent.lignes.forEach((ligne) => el.emetteur.append(creer('div', '', ligne)));
+    el.cachet.replaceChildren(creer('div', 'nom', ent.cachetNom));
+    ent.cachetLignes.forEach((ligne) => el.cachet.append(creer('div', '', ligne)));
+  }
+
   function construireElementsFixes() {
-    el.emetteur.replaceChildren(creer('div', 'nom', Emetteur.nom));
-    Emetteur.lignes.forEach((ligne) => el.emetteur.append(creer('div', '', ligne)));
-
-    el.cachet.replaceChildren(creer('div', 'nom', Emetteur.cachet.nom));
-    Emetteur.cachet.lignes.forEach((ligne) => el.cachet.append(creer('div', '', ligne)));
-
+    construireEntete();
     el.unites.replaceChildren(...Unites.LISTE.map((u) => {
       const option = document.createElement('option');
       option.value = u;
       return option;
     }));
+  }
 
+  // ===========================================================================
+  // Textes modifiables (« accès total ») : chaque texte imprimé se change d'un clic
+  // ===========================================================================
+
+  /** Élément de texte imprimé modifiable (contenteditable, texte seul). */
+  function editable(cle, classe) {
+    const e = creer('span', 'libelle-editable' + (classe ? ' ' + classe : ''));
+    e.contentEditable = 'plaintext-only';
+    e.spellcheck = false;
+    e.dataset.libelle = cle;
+    e.title = 'Cliquez pour modifier ce texte';
+    e.textContent = Etat.libelle(magasin.doc, cle);
+    return e;
+  }
+
+  /** Met un texte à jour sans jamais toucher à l'élément en cours de saisie (le curseur ne saute pas). */
+  function majTexte(element, texteVoulu) {
+    if (!element) return;
+    const actif = document.activeElement;
+    if (actif && (element === actif || element.contains(actif))) return;
+    if (element.textContent !== texteVoulu) element.textContent = texteVoulu;
+  }
+
+  /** Rafraîchit tous les textes modifiables de la page (sauf celui qu'on est en train de taper). */
+  function rafraichirLibelles() {
+    const doc = magasin.doc;
+    $$('[data-libelle]', el.page).forEach((e) => majTexte(e, Etat.libelle(doc, e.dataset.libelle)));
+    $$('.libelle-editable[data-colonne]', el.page).forEach((e) => {
+      const c = doc.colonnes.find((x) => x.id === e.dataset.colonne);
+      if (c) majTexte(e, c.titre);
+    });
+  }
+
+  /** « ACOMPTE N° » + 1 → « ACOMPTE N°1 » ; un texte qui ne finit pas par « ° » prend une espace. */
+  function numeroApres(texteLibelle, n) {
+    return (!texteLibelle || /[°º#]\s*$/.test(texteLibelle) ? '' : ' ') + n;
   }
 
   // ===========================================================================
   // Lignes du tableau
   // ===========================================================================
 
-  /** Construit la ligne <tr> n° `index`. */
-  function creerLigne(index, ligne) {
-    const tr = creer('tr', 'ligne');
+  const LARGEURS = Object.freeze({ num: 8, unite: 7, quantite: 9, pu: 13, montant: 13 });
+  const ENTETES = Object.freeze({
+    num: 'colNum', designation: 'colDesignation', unite: 'colUnite', quantite: 'colQuantite', pu: 'colPu', montant: 'colMontant'
+  });
+
+  /**
+   * Colonnes visibles du tableau, dans l'ordre, avec leur largeur en % :
+   * N° (masquable), désignation, colonnes ajoutées, UNITE (masquable), quantité, prix, montant.
+   * La désignation prend le reste (au moins 20 %) ; les colonnes ajoutées rétrécissent si besoin.
+   */
+  function colonnesTableau(doc) {
+    const cols = [];
+    if (!doc.masquer.num) cols.push({ cle: 'num', largeur: LARGEURS.num });
+    cols.push({ cle: 'designation', largeur: 0 });
+    doc.colonnes.forEach((c) => cols.push({ cle: 'extra', colonne: c, largeur: c.largeur }));
+    if (!doc.masquer.unite) cols.push({ cle: 'unite', largeur: LARGEURS.unite });
+    cols.push({ cle: 'quantite', largeur: LARGEURS.quantite }, { cle: 'pu', largeur: LARGEURS.pu }, { cle: 'montant', largeur: LARGEURS.montant });
+    const fixes = cols.filter((c) => c.cle !== 'designation' && c.cle !== 'extra').reduce((t, c) => t + c.largeur, 0);
+    const extras = cols.filter((c) => c.cle === 'extra');
+    const disponible = 100 - fixes - 20;
+    let totalExtras = extras.reduce((t, c) => t + c.largeur, 0);
+    if (totalExtras > disponible) {
+      extras.forEach((c) => { c.largeur = Math.floor((c.largeur * disponible / totalExtras) * 10) / 10; });
+      totalExtras = extras.reduce((t, c) => t + c.largeur, 0);
+    }
+    cols.find((c) => c.cle === 'designation').largeur = Math.round((100 - fixes - totalExtras) * 10) / 10;
+    return cols;
+  }
+
+  /** Cellule d'en-tête du tableau : son titre se modifie d'un clic. */
+  function celluleEntete(col) {
+    const th = creer('th', 'th-' + col.cle);
+    if (col.cle === 'extra') {
+      const titre = creer('span', 'libelle-editable');
+      titre.contentEditable = 'plaintext-only';
+      titre.spellcheck = false;
+      titre.dataset.colonne = col.colonne.id;
+      titre.title = 'Cliquez pour modifier le titre de la colonne';
+      titre.textContent = col.colonne.titre;
+      const retirer = boutonLigne('retirer-colonne', '×', 'Retirer cette colonne');
+      retirer.classList.add('retirer-colonne', 'ecran-seulement');
+      retirer.dataset.colonne = col.colonne.id;
+      th.append(titre, retirer);
+    } else {
+      th.append(editable(ENTETES[col.cle]));
+    }
+    return th;
+  }
+
+  function zoneTexteLigne(cle, valeur, etiquette, placeholder) {
+    const zone = creer('textarea', 'champ ' + cle);
+    zone.rows = 1;
+    zone.spellcheck = false;
+    zone.placeholder = placeholder;
+    zone.dataset.cle = cle;
+    zone.value = valeur;
+    zone.setAttribute('aria-label', etiquette);
+    return zone;
+  }
+
+  /**
+   * Construit la ligne <tr> n° `index` (`numero` = numéro affiché, null pour un titre de section).
+   * Boutons d'écran : ↑ ↓ T à gauche, + × à droite.
+   */
+  function creerLigne(index, ligne, numero, cols) {
+    const tr = creer('tr', 'ligne' + (ligne.type === 'titre' ? ' titre' : ''));
     tr.dataset.index = String(index);
-
-    const tdNum = creer('td', 'c-num');
-    tdNum.append(creer('span', 'numero-ligne', String(index + 1)));
     const gauche = creer('span', 'actions-ligne actions-gauche ecran-seulement');
-    gauche.append(boutonLigne('monter', '↑', 'Monter la ligne'), boutonLigne('descendre', '↓', 'Descendre la ligne'));
-    tdNum.append(gauche);
-
-    const tdDes = creer('td', 'c-designation');
-    const designation = creer('textarea', 'champ designation');
-    designation.rows = 1;
-    designation.spellcheck = false;
-    designation.placeholder = 'Désignation';
-    designation.dataset.cle = 'designation';
-    designation.value = ligne.designation;
-    designation.setAttribute('aria-label', 'Désignation ligne ' + (index + 1));
-    tdDes.append(designation);
-
-    const tdUnite = creer('td', 'c-unite');
-    const unite = champLigne('unite', 'Unité', ligne.unite);
-    unite.setAttribute('list', 'liste-unites');
-    tdUnite.append(unite);
-
-    const tdQte = creer('td', 'c-quantite');
-    const quantite = champLigne('quantite', 'Quantité', formaterQuantiteOuVide(ligne.quantite));
-    quantite.inputMode = 'decimal';
-    tdQte.append(quantite);
-
-    const tdPu = creer('td', 'c-pu');
-    const pu = champLigne('prixUnitaire', 'Prix unitaire', formaterPrixOuVide(ligne.prixUnitaire));
-    pu.classList.add('pu');
-    pu.inputMode = 'numeric';
-    tdPu.append(pu);
-
-    const tdMontant = creer('td', 'c-montant');
-    tdMontant.append(creer('span', 'montant'));
+    gauche.append(boutonLigne('monter', '↑', 'Monter la ligne'), boutonLigne('descendre', '↓', 'Descendre la ligne'),
+      boutonLigne('basculer-titre', 'T', ligne.type === 'titre' ? 'Transformer en ligne normale' : 'Transformer en titre de section (sans montant)'));
     const droite = creer('span', 'actions-ligne actions-droite ecran-seulement');
     droite.append(boutonLigne('inserer', '+', 'Insérer une ligne en dessous'), boutonLigne('supprimer', '×', 'Supprimer la ligne'));
-    tdMontant.append(droite);
 
-    tr.append(tdNum, tdDes, tdUnite, tdQte, tdPu, tdMontant);
+    if (ligne.type === 'titre') {
+      const cellules = [];
+      if (cols[0].cle === 'num') cellules.push(creer('td', 'c-num'));
+      const td = creer('td', 'c-titre');
+      td.colSpan = cols.length - cellules.length;
+      td.append(zoneTexteLigne('designation', ligne.designation, 'Titre de section', 'Titre de section (ex. LOT 1 : ÉTANCHÉITÉ TERRASSE)'), droite);
+      cellules.push(td);
+      cellules[0].append(gauche);
+      tr.append(...cellules);
+      return tr;
+    }
+
+    const cellules = cols.map((col) => {
+      if (col.cle === 'num') {
+        const td = creer('td', 'c-num');
+        td.append(creer('span', 'numero-ligne', String(numero)));
+        return td;
+      }
+      if (col.cle === 'designation') {
+        const td = creer('td', 'c-designation');
+        td.append(zoneTexteLigne('designation', ligne.designation, 'Désignation ligne ' + numero, 'Désignation'));
+        return td;
+      }
+      if (col.cle === 'extra') {
+        const td = creer('td', 'c-extra');
+        const zone = zoneTexteLigne('extra', ligne.extra[col.colonne.id] || '', col.colonne.titre || 'Colonne ajoutée', '');
+        zone.dataset.colonne = col.colonne.id;
+        td.append(zone);
+        return td;
+      }
+      if (col.cle === 'unite') {
+        const td = creer('td', 'c-unite');
+        const unite = champLigne('unite', 'Unité', ligne.unite);
+        unite.setAttribute('list', 'liste-unites');
+        td.append(unite);
+        return td;
+      }
+      if (col.cle === 'quantite') {
+        const td = creer('td', 'c-quantite');
+        const quantite = champLigne('quantite', 'Quantité', formaterQuantiteOuVide(ligne.quantite));
+        quantite.inputMode = 'decimal';
+        td.append(quantite);
+        return td;
+      }
+      if (col.cle === 'pu') {
+        const td = creer('td', 'c-pu');
+        const pu = champLigne('prixUnitaire', 'Prix unitaire', formaterPrixOuVide(ligne.prixUnitaire));
+        pu.classList.add('pu');
+        pu.inputMode = 'numeric';
+        td.append(pu);
+        return td;
+      }
+      const td = creer('td', 'c-montant');
+      td.append(creer('span', 'montant'), droite);
+      return td;
+    });
+    cellules[0].append(gauche);
+    tr.append(...cellules);
     return tr;
   }
 
@@ -188,12 +318,22 @@
     return b;
   }
 
-  /** Reconstruit toutes les lignes (après ajout, suppression, déplacement ou ouverture). */
+  /** Reconstruit le tableau (colonnes, en-tête, lignes) après un changement de structure ou une ouverture. */
   function afficherLignes() {
-    const trs = magasin.doc.lignes.map((l, i) => creerLigne(i, l));
+    const doc = magasin.doc;
+    const cols = colonnesTableau(doc);
+    el.colonnes.replaceChildren(...cols.map((c) => {
+      const col = creer('col');
+      col.style.width = c.largeur + '%';
+      return col;
+    }));
+    el.enteteTableau.replaceChildren(...cols.map(celluleEntete));
+    let numero = 0;
+    const trs = doc.lignes.map((l, i) => creerLigne(i, l, l.type === 'titre' ? null : ++numero, cols));
     const derniere = trs.pop();
     el.corps.replaceChildren(...trs);
-    // La dernière ligne est placée avec les totaux pour ne jamais en être séparée
+    // La dernière ligne est placée avec les totaux pour ne jamais en être séparée ;
+    // les lignes de total sont recréées (les colonnes ont pu changer)
     el.blocFin.replaceChildren(derniere);
     rafraichirCalculs();
     lignesDom().forEach(ajusterLigne);
@@ -236,7 +376,7 @@
   function reformaterChamps() {
     lignesDom().forEach((tr) => {
       const l = magasin.doc.lignes[Number(tr.dataset.index)];
-      if (!l) return;
+      if (!l || l.type === 'titre') return;
       $('.quantite', tr).value = formaterQuantiteOuVide(l.quantite);
       $('.pu', tr).value = formaterPrixOuVide(l.prixUnitaire);
       ajusterLigne(tr);
@@ -248,9 +388,9 @@
     if (tr) $(selecteur || '.designation', tr).focus();
   }
 
-  function ajouterLigne(apres) {
+  function ajouterLigne(apres, type) {
     const position = apres === undefined ? magasin.doc.lignes.length : apres + 1;
-    magasin.modifier((doc) => doc.lignes.splice(position, 0, Etat.nouvelleLigne()), 'structure');
+    magasin.modifier((doc) => doc.lignes.splice(position, 0, Etat.nouvelleLigne(type)), 'structure');
     afficherLignes();
     focaliserLigne(position);
   }
@@ -268,7 +408,7 @@
       libelle: 'Annuler',
       action: () => {
         magasin.modifier((d) => {
-          const vide = d.lignes.length === 1 && !d.lignes[0].designation && d.lignes[0].quantite === null
+          const vide = d.lignes.length === 1 && d.lignes[0].type !== 'titre' && !d.lignes[0].designation && d.lignes[0].quantite === null
             && d.lignes[0].prixUnitaire === null && !d.lignes[0].unite;
           if (vide) d.lignes.splice(0, 1);
           d.lignes.splice(Math.min(index, d.lignes.length), 0, retiree);
@@ -277,6 +417,57 @@
         focaliserLigne(Math.min(index, magasin.doc.lignes.length - 1));
       }
     });
+  }
+
+  /** Titre de section ↔ ligne normale (les valeurs saisies sont gardées). */
+  function basculerTitre(index) {
+    magasin.modifier((d) => {
+      const l = d.lignes[index];
+      l.type = l.type === 'titre' ? 'article' : 'titre';
+    }, 'structure');
+    afficherLignes();
+    focaliserLigne(index);
+  }
+
+  /** Ajoute une colonne au tableau et place le curseur sur son titre. */
+  function ajouterColonne() {
+    const doc = magasin.doc;
+    if (doc.colonnes.length >= Etat.MAX_COLONNES) {
+      notifier('Trois colonnes ajoutées au plus : retirez-en une avec le × de son titre.', 'erreur');
+      return;
+    }
+    const colonne = Etat.nouvelleColonne(doc);
+    magasin.modifier((d) => d.colonnes.push(colonne), 'structure');
+    afficherLignes();
+    const titre = $('.libelle-editable[data-colonne="' + colonne.id + '"]', el.enteteTableau);
+    if (titre) {
+      titre.focus();
+      document.getSelection().selectAllChildren(titre);
+    }
+    notifier('Colonne ajoutée : tapez son titre. Elle se règle aussi dans « Personnaliser ».');
+  }
+
+  async function retirerColonne(id) {
+    const doc = magasin.doc;
+    const colonne = doc.colonnes.find((c) => c.id === id);
+    if (!colonne) return;
+    const remplie = doc.lignes.some((l) => (l.extra[id] || '').trim());
+    if (remplie) {
+      const choix = await question({
+        type: 'warning',
+        message: 'Retirer la colonne « ' + (colonne.titre || 'sans titre') + ' » ?',
+        detail: 'Le texte saisi dans cette colonne sera effacé.',
+        boutons: ['Retirer', 'Annuler'],
+        defaut: 1,
+        annuler: 1
+      });
+      if (choix !== 0) return;
+    }
+    magasin.modifier((d) => {
+      d.colonnes = d.colonnes.filter((c) => c.id !== id);
+      d.lignes.forEach((l) => { delete l.extra[id]; });
+    }, 'structure');
+    afficherLignes();
   }
 
   function deplacerLigne(index, sens) {
@@ -302,6 +493,8 @@
     el.destinataire.value = doc.destinataire;
     el.numero.value = doc.numero;
     el.objet.value = doc.objet;
+    el.introduction.value = doc.introduction;
+    el.remarque.value = doc.remarque;
     afficherLignes();
     ajusterZonesTexte();
   }
@@ -315,9 +508,9 @@
     lignesDom().forEach((tr) => {
       const i = Number(tr.dataset.index);
       const l = doc.lignes[i];
-      if (!l) return;
-      const complet = l.quantite !== null && l.prixUnitaire !== null;
       const montant = $('.montant', tr);
+      if (!l || !montant) return;
+      const complet = l.quantite !== null && l.prixUnitaire !== null;
       const texteMontant = complet ? Calc.formaterMontant(totaux.montants[i]) : '';
       if (montant.textContent !== texteMontant) {
         montant.textContent = texteMontant;
@@ -329,17 +522,23 @@
 
     // Date, type, numéro
     el.dateTexte.textContent = Calc.formaterDateLongue(doc.date) || 'Choisir la date';
-    el.libelleNumero.textContent = (doc.type === 'devis' ? 'DEVIS' : 'FACTURE') + ' N°:';
+    el.libelleNumero.dataset.libelle = doc.type === 'devis' ? 'numeroDevis' : 'numeroFacture';
 
-    // Phrase d'arrêté : facture → reste à payer ; devis → total TTC (ou total sans TVA)
+    // Phrase d'arrêté (début modifiable) : montant arrêté = reste à payer
+    el.arreteDebut.dataset.libelle = doc.type === 'devis' ? 'arreteDevis' : 'arreteFacture';
+    let lettres;
     try {
-      el.arretePhrase.textContent = NombreEnLettres.phraseArrete(doc.type, totaux.arrete);
+      lettres = NombreEnLettres.montantEnLettres(totaux.arrete);
     } catch {
-      el.arretePhrase.textContent = (doc.type === 'devis'
-        ? 'Arrêté le présent devis à la somme de: '
-        : 'Arrêtée la présente facture à la somme de: ') + '(MONTANT HORS LIMITE)';
+      lettres = '(MONTANT HORS LIMITE)';
     }
+    el.arreteLettres.textContent = lettres;
     el.arreteChiffres.textContent = '(Ar ' + Calc.formaterMontant(totaux.arrete) + ')';
+
+    // Textes libres : imprimés seulement s'ils sont remplis
+    el.introduction.classList.toggle('vide', !doc.introduction.trim());
+    el.blocRemarque.classList.toggle('vide', !doc.remarque.trim());
+    rafraichirLibelles();
 
     rafraichirModalites(totaux);
     rafraichirAlertes(totaux);
@@ -348,102 +547,180 @@
   }
 
   /**
-   * Ligne vide puis lignes de totaux dans le bloc de fin du tableau.
-   * La dernière ligne du tableau (rangée dans ce même bloc) n'est JAMAIS retirée du DOM :
-   * sinon le champ en cours de saisie perdrait le focus à chaque frappe.
+   * Ligne vide puis lignes de totaux dans le bloc de fin du tableau, MISES À JOUR EN PLACE :
+   * une ligne n'est recréée que si sa structure change, jamais pendant qu'on tape son texte ;
+   * la dernière ligne du tableau (rangée dans ce bloc) n'est jamais déplacée.
+   * Chaque libellé est fait de morceaux : { cle } = texte modifiable, { texte } = partie calculée.
    */
   function rafraichirTotaux(t) {
-    const derniere = $('tr.ligne', el.blocFin);
-    const lignes = [];
+    const doc = magasin.doc;
+    const cols = colonnesTableau(doc);
+    const avecNum = cols[0].cle === 'num';
+    const nbLibelle = cols.length - (avecNum ? 1 : 0) - 2;
+    const pct = (v) => Calc.formaterPourcent(v) + '\u00A0%';
 
-    const espace = creer('tr', 'espace');
-    espace.append(creer('td', 'vide'));
-    for (let i = 0; i < 5; i++) espace.append(creer('td'));
-    lignes.push(espace);
-
-    const total = (cle, libelle, valeur, classe) => {
-      const tr = creer('tr', 'total' + (classe ? ' ' + classe : ''));
-      tr.dataset.total = cle;
-      const libelleTd = creer('td', 'libelle', libelle);
-      libelleTd.colSpan = 3;
-      const valeurTd = creer('td', 'valeur', Calc.formaterMontant(valeur));
-      valeurTd.colSpan = 2;
-      tr.append(creer('td', 'vide'), libelleTd, valeurTd);
-      lignes.push(tr);
-    };
-
-    total('ht', 'MONTANT TOTAL', t.ht);
+    const specs = [{ cle: 'espace' }];
+    specs.push({ cle: 'ht', parties: [{ cle: 'totalHt' }], valeur: t.ht });
     if (t.remiseActive) {
-      total('remise', 'MONTANT TOTAL REMISÉ (' + Calc.formaterPourcent(t.tauxRemise) + '\u00A0%)', t.htRemise);
+      specs.push({ cle: 'remise', parties: [{ cle: 'totalRemise' }, { texte: ' (' + pct(t.tauxRemise) + ')' }], valeur: t.htRemise });
     }
     if (t.tvaActive) {
-      total('tva', 'TVA ' + Calc.formaterPourcent(t.taux) + '%', t.tva);
-      total('ttc', 'MONTANT TOTAL TTC', t.ttc);
+      specs.push({ cle: 'tva', parties: [{ cle: 'tva' }, { texte: ' ' + Calc.formaterPourcent(t.taux) + '%' }], valeur: t.tva });
+      specs.push({ cle: 'ttc', parties: [{ cle: 'ttc' }], valeur: t.ttc });
     }
     // Acomptes déduits (autant qu'il y en a), puis le reste à payer
     t.acomptes.forEach((a, i) => {
       if (!a.deduit || a.montantDeduit <= 0) return;
-      total('acompte-' + (i + 1), libelleAcompteDeduit(i, magasin.doc.acomptes[i], a), a.montantDeduit, 'acompte');
+      const acompte = doc.acomptes[i];
+      const parties = [
+        { cle: 'acompte' },
+        { texte: numeroApres(Etat.libelle(doc, 'acompte'), i + 1) + ' ' },
+        { cle: 'acompteDeduit' }
+      ];
+      // Acompte saisi en Ar : pas de pourcentage ; acompte plafonné : pourcentage réellement déduit
+      if (!(acompte && acompte.mode === 'montant' && !a.plafonne)) {
+        parties.push({ texte: ' (' + pct(a.plafonne ? a.pourcentDeduit : a.pourcent) + ')' });
+      }
+      specs.push({ cle: 'acompte-' + (i + 1), classe: 'acompte', parties, valeur: a.montantDeduit });
     });
-    if (t.totalAcomptes > 0) total('reste', 'RESTE À PAYER', t.reste);
+    if (t.totalAcomptes > 0) specs.push({ cle: 'reste', parties: [{ cle: 'reste' }], valeur: t.reste });
 
-    if (derniere) {
-      while (derniere.nextSibling) derniere.nextSibling.remove();
-      el.blocFin.append(...lignes);
-    } else {
-      el.blocFin.replaceChildren(...lignes);
-    }
+    const forme = [avecNum, nbLibelle, cols.length].join('/');
+    const signature = (spec) => forme + '|' + (spec.parties || []).map((p) => (p.cle ? 'c:' + p.cle : 't')).join(',');
+    const derniere = $('tr.ligne', el.blocFin);
+    const existantes = new Map($$('tr[data-total]', el.blocFin).map((tr) => [tr.dataset.total, tr]));
+    let ancre = derniere;
+    specs.forEach((spec) => {
+      let tr = existantes.get(spec.cle);
+      existantes.delete(spec.cle);
+      if (tr && tr.dataset.signature !== signature(spec)) {
+        tr.remove();
+        tr = null;
+      }
+      if (!tr) {
+        tr = construireLigneTotal(spec, avecNum, nbLibelle, cols.length);
+        tr.dataset.signature = signature(spec);
+      }
+      majLigneTotal(tr, spec);
+      const attendue = ancre ? ancre.nextSibling : el.blocFin.firstChild;
+      if (tr !== attendue) el.blocFin.insertBefore(tr, attendue);
+      ancre = tr;
+    });
+    existantes.forEach((tr) => tr.remove());
   }
 
-  /**
-   * Libellé d'un acompte déduit dans les totaux : « ACOMPTE N°1 DÉDUIT (20 %) ».
-   * Acompte saisi en Ar : pas de pourcentage ; acompte plafonné : pourcentage réellement déduit.
-   */
-  function libelleAcompteDeduit(i, acompte, calcul) {
-    const debut = 'ACOMPTE N°' + (i + 1) + ' DÉDUIT';
-    if (acompte && acompte.mode === 'montant' && !calcul.plafonne) return debut;
-    const pourcent = calcul.plafonne ? calcul.pourcentDeduit : calcul.pourcent;
-    return debut + ' (' + Calc.formaterPourcent(pourcent) + '\u00A0%)';
+  function construireLigneTotal(spec, avecNum, nbLibelle, nbColonnes) {
+    const tr = creer('tr', spec.cle === 'espace' ? 'espace' : 'total' + (spec.classe ? ' ' + spec.classe : ''));
+    tr.dataset.total = spec.cle;
+    if (spec.cle === 'espace') {
+      for (let i = 0; i < nbColonnes; i++) tr.append(creer('td', i === 0 && avecNum ? 'vide' : ''));
+      return tr;
+    }
+    const libelleTd = creer('td', 'libelle');
+    libelleTd.colSpan = nbLibelle;
+    spec.parties.forEach((partie) => libelleTd.append(partie.cle ? editable(partie.cle) : creer('span', 'calcule')));
+    const valeurTd = creer('td', 'valeur');
+    valeurTd.colSpan = 2;
+    if (avecNum) tr.append(creer('td', 'vide'));
+    tr.append(libelleTd, valeurTd);
+    return tr;
+  }
+
+  function majLigneTotal(tr, spec) {
+    if (spec.cle === 'espace') return;
+    const morceaux = $('td.libelle', tr).children;
+    spec.parties.forEach((partie, i) => {
+      if (partie.cle) majTexte(morceaux[i], Etat.libelle(magasin.doc, partie.cle));
+      else if (morceaux[i].textContent !== partie.texte) morceaux[i].textContent = partie.texte;
+    });
+    const valeur = $('td.valeur', tr);
+    const texteValeur = Calc.formaterMontant(spec.valeur);
+    if (valeur.textContent !== texteValeur) valeur.textContent = texteValeur;
   }
 
   /**
    * Bloc « MODALITÉS DE PAIEMENT » : échéancier des acomptes, puis moyens de paiement
-   * cochés (espèces, virement). Le titre n'apparaît que s'il y a quelque chose dessous.
+   * cochés (espèces, virement), MIS À JOUR EN PLACE (leurs textes se modifient d'un clic).
+   * Le titre n'apparaît que s'il y a quelque chose dessous.
    */
   function rafraichirModalites(t) {
     const doc = magasin.doc;
 
-    const echeancier = [];
+    const lignes = $$(':scope > .ligne-acompte', el.echeancier);
     doc.acomptes.forEach((a, i) => {
-      const calcul = t.acomptes[i];
-      const etat = !calcul.deduit || calcul.montantDeduit <= 0 ? ''
-        : (calcul.plafonne ? '(déduit\u00A0: ' + montantAr(calcul.montantDeduit) + ')' : '(déduit)');
-      echeancier.push(
-        creer('span', 'n-acompte', 'Acompte n°' + (i + 1)),
-        creer('span', 'pourcent-acompte', (a.mode === 'montant' ? '≈\u00A0' : '') + Calc.formaterPourcent(calcul.pourcent) + '\u00A0%'),
-        creer('span', 'libelle-acompte', a.libelle.trim()),
-        creer('span', 'montant-acompte', montantAr(calcul.montant)),
-        creer('span', 'etat-acompte', etat)
-      );
+      let ligne = lignes[i];
+      if (!ligne) {
+        ligne = creerLigneEcheancier();
+        el.echeancier.append(ligne);
+      }
+      majLigneEcheancier(ligne, a, t.acomptes[i], i);
     });
-    el.echeancier.replaceChildren(...echeancier);
+    lignes.slice(doc.acomptes.length).forEach((l) => l.remove());
 
     const p = doc.paiement;
-    const lignes = [];
-    const ajouter = (libelle, valeur) => {
-      lignes.push(creer('span', 'libelle', libelle), creer('span', 'deux-points', ':'), creer('span', 'valeur', valeur));
-    };
-    if (p.especes) ajouter('PAIEMENT', 'EN ESPÈCES');
-    if (p.virement.actif) {
-      ajouter('NUMERO DU COMPTE BANCAIRE', [p.virement.banque.trim(), p.virement.compte.trim()].filter(Boolean).join('  '));
-    }
-    el.paiements.replaceChildren(...lignes);
+    synchroniserPaiement('especes', p.especes, () => [editable('paiementEspeces', 'libelle'), creer('span', 'deux-points', ':'),
+      editable('valeurEspeces', 'valeur')], () => {});
+    synchroniserPaiement('virement', p.virement.actif, () => [editable('compteBancaire', 'libelle'), creer('span', 'deux-points', ':'),
+      creer('span', 'valeur')], (ligne) => {
+      const valeur = [p.virement.banque.trim(), p.virement.compte.trim()].filter(Boolean).join('  ');
+      const span = ligne.children[2];
+      if (span.textContent !== valeur) span.textContent = valeur;
+    });
 
-    el.titreModalites.hidden = !echeancier.length && !lignes.length;
+    const vide = !doc.acomptes.length && !p.especes && !p.virement.actif;
+    el.titreModalites.hidden = vide;
     // Option « sans » : tout le bloc (titre, échéancier, paiements) disparaît du document
     el.modalites.classList.toggle('masquees', !doc.afficherModalites);
-    el.aideModalites.hidden = echeancier.length > 0;
-    el.aidePaiement.hidden = lignes.length > 0;
+    el.aideModalites.hidden = doc.acomptes.length > 0;
+    el.aidePaiement.hidden = p.especes || p.virement.actif;
+  }
+
+  /** Ligne d'échéancier : « Acompte n°1  20 %  Début des travaux  236 400 Ar  (déduit) ». */
+  function creerLigneEcheancier() {
+    const ligne = creer('div', 'ligne-acompte');
+    const n = creer('span', 'n-acompte');
+    n.append(editable('acompteEcheancier'), creer('span', 'num'));
+    const etat = creer('span', 'etat-acompte vide');
+    const contenu = creer('span', 'contenu');
+    contenu.append('(', editable('deduitEcheancier'), creer('span', 'plafond'), ')');
+    ligne.contenuDeduit = contenu; // rattaché seulement quand l'acompte est déduit
+    etat.append();
+    ligne.append(n, creer('span', 'pourcent-acompte'), creer('span', 'libelle-acompte'), creer('span', 'montant-acompte'), etat);
+    return ligne;
+  }
+
+  function majLigneEcheancier(ligne, a, calcul, i) {
+    const [n, pourcent, libelleA, montant, etat] = ligne.children;
+    const doc = magasin.doc;
+    const textes = [
+      [$('.num', n), numeroApres(Etat.libelle(doc, 'acompteEcheancier'), i + 1)],
+      [pourcent, (a.mode === 'montant' ? '≈\u00A0' : '') + Calc.formaterPourcent(calcul.pourcent) + '\u00A0%'],
+      [libelleA, a.libelle.trim()],
+      [montant, montantAr(calcul.montant)],
+      [$('.plafond', ligne.contenuDeduit), calcul.plafonne ? '\u00A0: ' + montantAr(calcul.montantDeduit) : '']
+    ];
+    textes.forEach(([e, texteVoulu]) => { if (e.textContent !== texteVoulu) e.textContent = texteVoulu; });
+    const deduit = calcul.deduit && calcul.montantDeduit > 0;
+    if (deduit && ligne.contenuDeduit.parentNode !== etat) etat.append(ligne.contenuDeduit);
+    if (!deduit && ligne.contenuDeduit.parentNode === etat) ligne.contenuDeduit.remove();
+    etat.classList.toggle('vide', !deduit);
+  }
+
+  /** Ligne de moyen de paiement présente seulement si le moyen est coché (espèces avant virement). */
+  function synchroniserPaiement(cle, actif, construire, maj) {
+    let ligne = $(':scope > .ligne-paiement[data-cle="' + cle + '"]', el.paiements);
+    if (!actif) {
+      if (ligne) ligne.remove();
+      return;
+    }
+    if (!ligne) {
+      ligne = creer('div', 'ligne-paiement');
+      ligne.dataset.cle = cle;
+      ligne.append(...construire());
+      const suivante = cle === 'especes' ? $(':scope > .ligne-paiement[data-cle="virement"]', el.paiements) : null;
+      el.paiements.insertBefore(ligne, suivante);
+    }
+    maj(ligne);
   }
 
   /**
@@ -539,6 +816,24 @@
       const cible = e.target;
       if (cible.tagName === 'TEXTAREA') ajusterZonesTexte(cible);
 
+      // Texte imprimé modifié d'un clic (« RESTE À PAYER » → « NET À PAYER », titre de colonne…)
+      if (cible.classList && cible.classList.contains('libelle-editable')) {
+        const texte = cible.textContent.replace(/\s*\n\s*/g, ' ');
+        if (cible.dataset.colonne) {
+          magasin.modifier((doc) => {
+            const c = doc.colonnes.find((x) => x.id === cible.dataset.colonne);
+            if (c) c.titre = texte;
+          }, 'libelle');
+        } else {
+          const cle = cible.dataset.libelle;
+          magasin.modifier((doc) => {
+            if (texte === Etat.LIBELLES[cle]) delete doc.libelles[cle];
+            else doc.libelles[cle] = texte;
+          }, 'libelle');
+        }
+        return;
+      }
+
       if (cible.dataset.cle) {
         const index = Number(cible.closest('tr.ligne').dataset.index);
         const cle = cible.dataset.cle;
@@ -547,9 +842,10 @@
           const l = doc.lignes[index];
           if (cle === 'quantite') l.quantite = texte.trim() ? Calc.lireDecimal(texte) : null;
           else if (cle === 'prixUnitaire') l.prixUnitaire = texte.trim() ? Calc.lireEntier(texte) : null;
+          else if (cle === 'extra') l.extra[cible.dataset.colonne] = texte;
           else l[cle] = texte;
         }, 'ligne');
-        if (cle !== 'designation') ajusterLargeur(cible);
+        if (cle !== 'designation' && cle !== 'extra') ajusterLargeur(cible);
         return;
       }
       const champ = cible.dataset.champ;
@@ -572,6 +868,12 @@
     // Entrée dans la quantité / le prix de la dernière ligne : nouvelle ligne
     el.page.addEventListener('keydown', (e) => {
       const cible = e.target;
+      // Texte modifiable : une seule ligne, Entrée ou Échap = terminé
+      if (cible.classList && cible.classList.contains('libelle-editable') && (e.key === 'Enter' || e.key === 'Escape')) {
+        e.preventDefault();
+        cible.blur();
+        return;
+      }
       if (e.key !== 'Enter' || !cible.dataset || !['unite', 'quantite', 'prixUnitaire'].includes(cible.dataset.cle)) return;
       e.preventDefault();
       const index = Number(cible.closest('tr.ligne').dataset.index);
@@ -583,15 +885,22 @@
     el.tableau.addEventListener('click', (e) => {
       const bouton = e.target.closest('button[data-action]');
       if (!bouton) return;
-      const index = Number(bouton.closest('tr.ligne').dataset.index);
       const action = bouton.dataset.action;
+      if (action === 'retirer-colonne') {
+        retirerColonne(bouton.dataset.colonne);
+        return;
+      }
+      const index = Number(bouton.closest('tr.ligne').dataset.index);
       if (action === 'inserer') ajouterLigne(index);
       else if (action === 'supprimer') supprimerLigne(index);
       else if (action === 'monter') deplacerLigne(index, -1);
       else if (action === 'descendre') deplacerLigne(index, 1);
+      else if (action === 'basculer-titre') basculerTitre(index);
     });
 
     $('#btn-ajouter-ligne').addEventListener('click', () => ajouterLigne());
+    $('#btn-ajouter-titre').addEventListener('click', () => ajouterLigne(undefined, 'titre'));
+    $('#btn-ajouter-colonne').addEventListener('click', ajouterColonne);
 
     // Date : le texte « 14 Septembre 2026 » ouvre le sélecteur
     el.dateTexte.addEventListener('click', () => {
@@ -669,6 +978,10 @@
     doc.afficherCachet = actuel.afficherCachet;
     doc.afficherSignature = actuel.afficherSignature;
     doc.afficherModalites = actuel.afficherModalites;
+    // Mise en forme reprise : textes modifiés, colonnes ajoutées (vides), colonnes masquées
+    doc.libelles = Etat.cloner(actuel.libelles);
+    doc.colonnes = Etat.cloner(actuel.colonnes);
+    doc.masquer = Etat.cloner(actuel.masquer);
     doc.numero = await prochainNumero(doc.type);
     magasin.remplacer(doc, true);
     notifier((doc.type === 'devis' ? 'Nouveau devis n° ' : 'Nouvelle facture n° ') + doc.numero);
@@ -789,6 +1102,8 @@
     $('#btn-acomptes').addEventListener('click', ouvrirAcomptes);
     $('#btn-paiement').addEventListener('click', ouvrirPaiement);
     $('#btn-signer').addEventListener('click', ouvrirSigner);
+    $('#btn-personnaliser').addEventListener('click', ouvrirPersonnaliser);
+    $('#btn-entreprise').addEventListener('click', ouvrirEntreprise);
 
     // Raccourcis clavier
     document.addEventListener('keydown', (e) => {
@@ -796,6 +1111,7 @@
       const touche = e.key.toLowerCase();
       const actions = { s: actionEnregistrer, n: actionNouveau, o: ouvrirHistorique, h: ouvrirHistorique, p: actionImprimer, e: actionPdf };
       if (!actions[touche]) return;
+      if (window.Modules && Modules.actif() !== 'documents') return;
       e.preventDefault();
       if ($('dialog[open]') && touche !== 's') return;
       actions[touche]();
@@ -1237,6 +1553,223 @@
   }
 
   // ===========================================================================
+  // Modale « Personnaliser » : colonnes du tableau et tous les textes du document
+  // ===========================================================================
+
+  function ouvrirPersonnaliser() {
+    remplirPersonnaliser();
+    $('#modale-personnaliser').showModal();
+  }
+
+  /** (Re)construit les listes de la fenêtre (à l'ouverture et après ajout / retrait de colonne). */
+  function remplirPersonnaliser() {
+    const doc = magasin.doc;
+    $('#perso-num').checked = !doc.masquer.num;
+    $('#perso-unite').checked = !doc.masquer.unite;
+
+    $('#perso-colonnes').replaceChildren(...doc.colonnes.map((c, i) => {
+      const ligne = creer('div', 'ligne-colonne');
+      ligne.dataset.id = c.id;
+      const titre = creer('input', 'titre-colonne');
+      titre.type = 'text';
+      titre.value = c.titre;
+      titre.placeholder = 'Titre de la colonne';
+      titre.setAttribute('aria-label', 'Titre de la colonne ' + (i + 1));
+      const largeur = creer('input', 'largeur-colonne');
+      largeur.type = 'text';
+      largeur.inputMode = 'numeric';
+      largeur.value = String(c.largeur);
+      largeur.setAttribute('aria-label', 'Largeur de la colonne ' + (i + 1) + ' en %');
+      const unite = creer('span', 'unite', '% de la largeur');
+      const bouton = (action, texte, titreBouton) => {
+        const b = creer('button', '', texte);
+        b.type = 'button';
+        b.dataset.action = action;
+        b.title = titreBouton;
+        return b;
+      };
+      ligne.append(titre, largeur, unite, bouton('gauche', '←', 'Déplacer vers la gauche'),
+        bouton('droite', '→', 'Déplacer vers la droite'), bouton('retirer', '×', 'Retirer la colonne'));
+      return ligne;
+    }));
+    $('#perso-aucune-colonne').hidden = doc.colonnes.length > 0;
+    $('#perso-ajouter-colonne').disabled = doc.colonnes.length >= Etat.MAX_COLONNES;
+
+    $('#perso-textes').replaceChildren(...Object.keys(Etat.LIBELLES).map((cle) => {
+      const ligne = creer('label', 'ligne-texte');
+      const nom = creer('span', 'nom-texte', Etat.NOMS_LIBELLES[cle] || cle);
+      const champ = creer('input');
+      champ.type = 'text';
+      champ.dataset.cle = cle;
+      champ.value = Etat.libelle(doc, cle);
+      champ.placeholder = Etat.LIBELLES[cle];
+      const retablir = creer('button', 'retablir', '↺');
+      retablir.type = 'button';
+      retablir.dataset.cle = cle;
+      retablir.title = 'Texte d’origine : ' + Etat.LIBELLES[cle];
+      ligne.append(nom, champ, retablir);
+      return ligne;
+    }));
+  }
+
+  function brancherPersonnaliser() {
+    const masquer = (cle, coche) => {
+      magasin.modifier((d) => { d.masquer[cle] = !coche; }, 'structure');
+      afficherLignes();
+    };
+    $('#perso-num').addEventListener('change', (e) => masquer('num', e.target.checked));
+    $('#perso-unite').addEventListener('change', (e) => masquer('unite', e.target.checked));
+
+    const colonnes = $('#perso-colonnes');
+    colonnes.addEventListener('input', (e) => {
+      if (!e.target.classList.contains('titre-colonne')) return;
+      const id = e.target.closest('.ligne-colonne').dataset.id;
+      magasin.modifier((d) => {
+        const c = d.colonnes.find((x) => x.id === id);
+        if (c) c.titre = e.target.value;
+      }, 'libelle');
+    });
+    colonnes.addEventListener('change', (e) => {
+      if (!e.target.classList.contains('largeur-colonne')) return;
+      const id = e.target.closest('.ligne-colonne').dataset.id;
+      const largeur = Calc.borner(Calc.lireEntier(e.target.value) || 12, 5, 30);
+      magasin.modifier((d) => {
+        const c = d.colonnes.find((x) => x.id === id);
+        if (c) c.largeur = largeur;
+      }, 'structure');
+      e.target.value = String(largeur);
+      afficherLignes();
+    });
+    colonnes.addEventListener('click', (e) => {
+      const bouton = e.target.closest('button[data-action]');
+      if (!bouton) return;
+      const id = bouton.closest('.ligne-colonne').dataset.id;
+      const i = magasin.doc.colonnes.findIndex((c) => c.id === id);
+      if (bouton.dataset.action === 'retirer') {
+        retirerColonne(id).then(remplirPersonnaliser);
+        return;
+      }
+      const cible = i + (bouton.dataset.action === 'gauche' ? -1 : 1);
+      if (cible < 0 || cible >= magasin.doc.colonnes.length) return;
+      magasin.modifier((d) => {
+        const [c] = d.colonnes.splice(i, 1);
+        d.colonnes.splice(cible, 0, c);
+      }, 'structure');
+      afficherLignes();
+      remplirPersonnaliser();
+    });
+    $('#perso-ajouter-colonne').addEventListener('click', () => {
+      if (magasin.doc.colonnes.length >= Etat.MAX_COLONNES) return;
+      const colonne = Etat.nouvelleColonne(magasin.doc);
+      magasin.modifier((d) => d.colonnes.push(colonne), 'structure');
+      afficherLignes();
+      remplirPersonnaliser();
+      const champ = $('#perso-colonnes .ligne-colonne[data-id="' + colonne.id + '"] .titre-colonne');
+      if (champ) champ.select();
+    });
+
+    const textes = $('#perso-textes');
+    textes.addEventListener('input', (e) => {
+      const cle = e.target.dataset.cle;
+      if (!cle) return;
+      const valeur = e.target.value;
+      magasin.modifier((d) => {
+        if (valeur === Etat.LIBELLES[cle]) delete d.libelles[cle];
+        else d.libelles[cle] = valeur;
+      }, 'libelle');
+    });
+    textes.addEventListener('click', (e) => {
+      const bouton = e.target.closest('button.retablir');
+      if (!bouton) return;
+      const cle = bouton.dataset.cle;
+      magasin.modifier((d) => { delete d.libelles[cle]; }, 'libelle');
+      const champ = $('input[data-cle="' + cle + '"]', textes);
+      champ.value = Etat.LIBELLES[cle];
+      champ.focus();
+    });
+    $('#perso-retablir').addEventListener('click', async () => {
+      if (!Object.keys(magasin.doc.libelles).length) return;
+      const choix = await question({
+        message: 'Rétablir tous les textes d’origine de ce document ?',
+        detail: 'Les colonnes ajoutées sont gardées.',
+        boutons: ['Rétablir', 'Annuler'],
+        defaut: 0,
+        annuler: 1
+      });
+      if (choix !== 0) return;
+      magasin.modifier((d) => { d.libelles = {}; }, 'libelle');
+      remplirPersonnaliser();
+    });
+  }
+
+  // ===========================================================================
+  // Modale « Mon entreprise » : en-tête et cachet (réglages, pour tous les documents)
+  // ===========================================================================
+
+  let entrepriseAvant;
+  let entrepriseEnregistree = false;
+
+  /** Lit les deux zones de texte : 1re ligne = nom, puis une information par ligne. */
+  function entrepriseSaisie() {
+    const lignes = (texte) => texte.split(/\r?\n/).map((l) => l.replace(/\s+$/, ''));
+    const entete = lignes($('#ent-entete').value);
+    const cachet = lignes($('#ent-cachet').value);
+    const sansVidesFin = (l) => {
+      const copie = l.slice();
+      while (copie.length && !copie[copie.length - 1].trim()) copie.pop();
+      return copie;
+    };
+    return {
+      nom: entete[0] || '',
+      lignes: sansVidesFin(entete.slice(1)),
+      cachetNom: cachet[0] || '',
+      cachetLignes: sansVidesFin(cachet.slice(1))
+    };
+  }
+
+  function ouvrirEntreprise() {
+    entrepriseAvant = reglages.entreprise ? Etat.cloner(reglages.entreprise) : null;
+    entrepriseEnregistree = false;
+    const ent = entreprise();
+    $('#ent-entete').value = [ent.nom, ...ent.lignes].join('\n');
+    $('#ent-cachet').value = [ent.cachetNom, ...ent.cachetLignes].join('\n');
+    $('#modale-entreprise').showModal();
+    $('#ent-entete').focus();
+  }
+
+  function brancherEntreprise() {
+    const apercu = () => {
+      reglages.entreprise = entrepriseSaisie();
+      construireEntete();
+    };
+    $('#ent-entete').addEventListener('input', apercu);
+    $('#ent-cachet').addEventListener('input', apercu);
+    $('#ent-retablir').addEventListener('click', () => {
+      $('#ent-entete').value = [Emetteur.nom, ...Emetteur.lignes].join('\n');
+      $('#ent-cachet').value = [Emetteur.cachet.nom, ...Emetteur.cachet.lignes].join('\n');
+      apercu();
+    });
+    $('#ent-annuler').addEventListener('click', () => $('#modale-entreprise').close());
+    $('#ent-enregistrer').addEventListener('click', async () => {
+      try {
+        reglages = await Stockage.ecrireReglages({ entreprise: entrepriseSaisie() });
+        entrepriseEnregistree = true;
+        construireEntete();
+        $('#modale-entreprise').close();
+        notifier('En-tête et cachet enregistrés : ils sont utilisés sur tous les documents.', 'succes');
+      } catch (erreur) {
+        notifier('Enregistrement impossible : ' + erreur.message, 'erreur');
+      }
+    });
+    // Fermeture sans enregistrer (Annuler, ×, Échap) : on revient à l'en-tête d'avant
+    $('#modale-entreprise').addEventListener('close', () => {
+      if (entrepriseEnregistree) return;
+      reglages.entreprise = entrepriseAvant;
+      construireEntete();
+    });
+  }
+
+  // ===========================================================================
   // Modale « Remise » : remise en % sur le montant total (ajouter / enlever)
   // ===========================================================================
 
@@ -1466,10 +1999,10 @@
     });
 
     // Sur la page, le bloc « MODALITÉS DE PAIEMENT » ouvre les fenêtres correspondantes
-    el.echeancier.addEventListener('click', ouvrirAcomptes);
-    el.titreModalites.addEventListener('click', ouvrirAcomptes);
+    const horsTexte = (action) => (e) => { if (!e.target.closest('.libelle-editable')) action(); };
+    el.echeancier.addEventListener('click', horsTexte(ouvrirAcomptes));
     el.aideModalites.addEventListener('click', ouvrirAcomptes);
-    el.paiements.addEventListener('click', () => ouvrirPaiement());
+    el.paiements.addEventListener('click', horsTexte(() => ouvrirPaiement()));
     el.aidePaiement.addEventListener('click', () => ouvrirPaiement());
 
     // Avec / sans « MODALITÉS DE PAIEMENT »
@@ -1616,9 +2149,29 @@
   // Fermeture de la fenêtre
   // ===========================================================================
 
+  /** « Sauvegarde » : copie toutes les données (documents, salaires, dépenses, réglages) dans un dossier choisi. */
+  function brancherSauvegarde() {
+    $('#btn-sauvegarde').addEventListener('click', async () => {
+      try {
+        await Gestion.enregistrerTout();
+        await Stockage.ecrireBrouillon(magasin, true);
+        const r = await api.exporterSauvegarde();
+        if (!r) return;
+        notifier('Sauvegarde copiée dans : ' + r.chemin, 'succes', { libelle: 'Ouvrir', action: () => api.ouvrirFichier(r.chemin) });
+      } catch (erreur) {
+        notifier('Sauvegarde impossible : ' + erreur.message, 'erreur');
+      }
+    });
+  }
+
   function brancherFermeture() {
     api.surDemandeFermeture(async () => {
       api.accuserFermeture();
+      try {
+        await Gestion.enregistrerTout(); // salaires et dépenses en attente d'écriture
+      } catch (erreur) {
+        console.error(erreur);
+      }
       try {
         await Stockage.ecrireBrouillon(magasin, true);
       } catch (erreur) {
@@ -1664,14 +2217,20 @@
     brancherHistorique();
     brancherTva();
     brancherRemise();
+    brancherPersonnaliser();
+    brancherEntreprise();
     brancherAcomptes();
     brancherPaiement();
     brancherSigner();
     brancherFermeture();
+    brancherSauvegarde();
 
     const infos = await api.selftest.infos();
     modeSelftest = !!infos.actif;
     reglages = await Stockage.lireReglages();
+    construireEntete(); // en-tête et cachet de « Mon entreprise » (sinon ceux d'origine)
+    await Gestion.charger(); // salaires, dépenses et gaz
+    Modules.demarrer();
 
     if (modeSelftest) {
       magasin.remplacer(Etat.documentExemple(), true);
@@ -2059,7 +2618,76 @@
       egal('Frappe dans la 1re ligne : montant calculé', texte($('.montant', premiere())), '562 500');
       egal('Frappe dans la 1re ligne : document à jour', magasin.doc.lignes[0].designation, 'Fourniture carrelage');
 
+      // --- Accès total (frappe réelle) : textes imprimés, colonne ajoutée, titre de section, remarque
+      const avantLibre = Etat.cloner(magasin.doc);
+      const libre = Etat.documentVierge();
+      libre.lignes = [
+        { type: 'article', designation: 'Étanchéité terrasse', unite: 'm²', quantite: 10, prixUnitaire: 50000, extra: {} },
+        { type: 'article', designation: 'Relevés', unite: 'ml', quantite: 4, prixUnitaire: 25000, extra: {} }
+      ];
+      libre.tva.active = false;
+      libre.acomptes = [Etat.nouvelAcompte(20, 'Début des travaux', true)];
+      magasin.remplacer(libre, true);
+      await deuxImages();
+      const libelleReste = $('tr[data-total="reste"] .libelle-editable', el.blocFin);
+      libelleReste.focus();
+      document.getSelection().selectAllChildren(libelleReste);
+      await api.selftest.taper('NET À PAYER');
+      await deuxImages();
+      egal('Texte imprimé modifié au clavier (reste à payer)', magasin.doc.libelles.reste, 'NET À PAYER');
+      verifier('Texte imprimé : le curseur reste dans le texte', document.activeElement === libelleReste
+        && libelleReste === $('tr[data-total="reste"] .libelle-editable', el.blocFin), 'élément recréé ou focus perdu');
+      libelleReste.blur();
+      egal('Texte imprimé : rendu', texte($('tr[data-total="reste"] td.libelle', el.blocFin)), 'NET À PAYER');
+      egal('Texte imprimé : montant inchangé', valeurTotal('reste'), '480 000');
+
+      $('#btn-personnaliser').click();
+      const champAcompte = $('#perso-textes input[data-cle="acompte"]');
+      champAcompte.focus();
+      champAcompte.select();
+      await api.selftest.taper('AVANCE N°');
+      await deuxImages();
+      verifier('« Personnaliser » : ACOMPTE remplacé par AVANCE', /^AVANCE N°1 DÉDUIT \(20 %\)$/.test(texte($('tr[data-total="acompte-1"] td.libelle', el.blocFin))),
+        texte($('tr[data-total="acompte-1"] td.libelle', el.blocFin)));
+      $('#perso-num').checked = false;
+      $('#perso-num').dispatchEvent(new Event('change', { bubbles: true }));
+      egal('« Personnaliser » : colonne N° masquée', $$('th', el.enteteTableau).length, 5);
+      $('#perso-num').checked = true;
+      $('#perso-num').dispatchEvent(new Event('change', { bubbles: true }));
+      $('#modale-personnaliser').close();
+      await deuxImages();
+
+      $('#btn-ajouter-colonne').click();
+      await deuxImages();
+      await api.selftest.taper('RÉF.');
+      await deuxImages();
+      const colonneLibre = magasin.doc.colonnes[0];
+      egal('Colonne ajoutée : titre tapé', colonneLibre && colonneLibre.titre, 'RÉF.');
+      egal('Colonne ajoutée : 7 colonnes', $$('th', el.enteteTableau).length, 7);
+      await taper($('textarea[data-cle="extra"]', lignesDom()[0]), 'A-12');
+      egal('Colonne ajoutée : cellule tapée', magasin.doc.lignes[0].extra[colonneLibre.id], 'A-12');
+
+      $('#btn-ajouter-titre').click();
+      await deuxImages();
+      await api.selftest.taper('LOT 2 : RELEVÉS');
+      await deuxImages();
+      const derniereLigne = magasin.doc.lignes[magasin.doc.lignes.length - 1];
+      egal('Titre de section tapé', derniereLigne.type + ' / ' + derniereLigne.designation, 'titre / LOT 2 : RELEVÉS');
+      egal('Titre de section : sans montant', valeurTotal('ht'), '600 000');
+      egal('Titre de section : numéros des lignes', $$('.numero-ligne', el.tableau).map(texte).join(','), '1,2');
+
+      await taper(el.remarque, 'Garantie décennale sur l’étanchéité.');
+      egal('Remarque tapée', magasin.doc.remarque, 'Garantie décennale sur l’étanchéité.');
+      verifier('Remarque imprimée', !el.blocRemarque.classList.contains('vide'), 'bloc masqué');
+      const exportLibre = await api.selftest.exporter('apercu-personnalise');
+      verifier('Document personnalisé : une page', exportLibre && exportLibre.pages === 1, 'pages : ' + (exportLibre && exportLibre.pages));
+
+      // --- Modules de gestion : salaires, avances, dépenses, gaz, bilan (autotest-gestion.js)
+      await AutotestGestion.lancer({ verifier, egal, attendre, deuxImages, texte, taper: api.selftest.taper });
+      Modules.afficher('documents');
+
       // --- Document long : saut de page, en-tête répété, totaux avec la dernière ligne
+      magasin.remplacer(avantLibre, true);
       magasin.modifier((doc) => {
         for (let i = 0; i < 38; i++) {
           doc.lignes.push({
@@ -2080,6 +2708,9 @@
 
     await api.selftest.terminer({ succes: controles.every((c) => c.ok), controles });
   }
+
+  // Services offerts aux modules de gestion (en-tête des rapports, historique des factures)
+  window.App = { entreprise, ouvrirHistorique };
 
   demarrer().catch((erreur) => {
     console.error(erreur);

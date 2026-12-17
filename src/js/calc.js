@@ -226,7 +226,8 @@
   function calculerTotaux(doc) {
     const d = doc || {};
     const lignes = Array.isArray(d.lignes) ? d.lignes : [];
-    const montants = lignes.map((l) => montantLigne(l && l.quantite, l && l.prixUnitaire));
+    // Les titres de section (« LOT 1 : ÉTANCHÉITÉ ») n'ont pas de montant
+    const montants = lignes.map((l) => (l && l.type === 'titre' ? 0 : montantLigne(l && l.quantite, l && l.prixUnitaire)));
     const ht = montants.reduce((somme, m) => somme + m, 0);
 
     // Remise en % sur le montant total (avant TVA) : « MONTANT TOTAL REMISÉ (10 %) »

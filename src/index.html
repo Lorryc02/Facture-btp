@@ -8,10 +8,27 @@
   <title>DevisPro</title>
   <link rel="stylesheet" href="css/document.css">
   <link rel="stylesheet" href="css/app.css">
+  <link rel="stylesheet" href="css/gestion.css">
+  <link rel="stylesheet" href="css/rapports.css">
 </head>
 <body>
 
-  <!-- ===================== Barre d'outils (masquée à l'impression) ===================== -->
+  <!-- ===================== Modules (masqués à l'impression) ===================== -->
+  <nav class="barre-modules" aria-label="Modules">
+    <div class="onglets" role="tablist">
+      <button type="button" role="tab" data-module="documents" aria-selected="true">Factures et devis</button>
+      <button type="button" role="tab" data-module="salaires" aria-selected="false">Salaires</button>
+      <button type="button" role="tab" data-module="depenses" aria-selected="false">Dépenses et gaz</button>
+      <button type="button" role="tab" data-module="bilan" aria-selected="false">Bilan</button>
+    </div>
+    <div class="actions-globales">
+      <div class="etat-document" id="etat-document" aria-live="polite"></div>
+      <button type="button" id="btn-entreprise" title="En-tête et cachet de l'entreprise (factures, devis, bulletins de paie)">Mon entreprise</button>
+      <button type="button" id="btn-sauvegarde" title="Copier toutes les données (documents, salaires, dépenses) dans un dossier, ex. une clé USB">Sauvegarde</button>
+    </div>
+  </nav>
+
+  <!-- ===================== Barre d'outils des documents (masquée à l'impression) ===================== -->
   <header class="barre-outils" role="toolbar" aria-label="Barre d'outils">
     <div class="groupe">
       <button type="button" id="btn-nouveau" title="Nouveau document (Ctrl+N)">Nouveau</button>
@@ -33,7 +50,9 @@
       <button type="button" id="btn-paiement" title="Moyens de paiement (espèces, virement)">Paiement</button>
       <button type="button" id="btn-signer" title="Signature et cachet">Signer</button>
     </div>
-    <div class="etat-document" id="etat-document" aria-live="polite"></div>
+    <div class="groupe">
+      <button type="button" id="btn-personnaliser" title="Colonnes du tableau et tous les textes du document (ils se modifient aussi d'un clic sur la page)">Personnaliser</button>
+    </div>
   </header>
 
   <!-- ===================== Page A4 : la page EST le formulaire ===================== -->
@@ -60,31 +79,27 @@
       </header>
 
       <div class="ligne-numero">
-        <span id="libelle-numero" class="libelle-numero">FACTURE N°:</span><input
+        <span id="libelle-numero" class="libelle-numero libelle-editable" data-libelle="numeroFacture" contenteditable="plaintext-only" spellcheck="false" title="Cliquez pour modifier ce texte"></span><input
           type="text" id="champ-numero" class="champ numero" data-champ="numero"
           spellcheck="false" autocomplete="off" aria-label="Numéro du document">
       </div>
 
       <div class="ligne-objet">
-        <span class="libelle-objet">OBJET:</span>
+        <span class="libelle-objet libelle-editable" data-libelle="objet" contenteditable="plaintext-only" spellcheck="false" title="Cliquez pour modifier ce texte"></span>
         <textarea id="champ-objet" class="champ objet" data-champ="objet" rows="1"
                   spellcheck="false" aria-label="Objet" placeholder="Objet du document"></textarea>
       </div>
 
+      <!-- Texte libre avant le tableau (imprimé seulement s'il est rempli) -->
+      <textarea id="champ-introduction" class="champ texte-libre introduction" data-champ="introduction" rows="1"
+                spellcheck="false" aria-label="Texte libre avant le tableau"
+                placeholder="+ Texte libre avant le tableau (facultatif) : description du chantier, conditions…"></textarea>
+
       <table class="tableau" id="tableau">
-        <colgroup>
-          <col class="col-num"><col class="col-designation"><col class="col-unite">
-          <col class="col-quantite"><col class="col-pu"><col class="col-montant">
-        </colgroup>
+        <!-- Colonnes et en-tête construits par app.js (colonnes ajoutées, N° / UNITE masquables) -->
+        <colgroup id="colonnes-tableau"></colgroup>
         <thead>
-          <tr>
-            <th>N°</th>
-            <th>DESIGNATIONS DES OUVRAGES</th>
-            <th>UNITE</th>
-            <th>QUANTITE</th>
-            <th>PRIX UNITAIRE</th>
-            <th>MONTANT</th>
-          </tr>
+          <tr id="entete-tableau"></tr>
         </thead>
         <!-- toutes les lignes sauf la dernière -->
         <tbody id="corps-lignes"></tbody>
@@ -97,12 +112,14 @@
 
       <div class="ajout-ligne ecran-seulement">
         <button type="button" id="btn-ajouter-ligne" title="Ajouter une ligne à la fin du tableau">+ Ajouter une ligne</button>
+        <button type="button" id="btn-ajouter-titre" title="Ajouter un titre de section (ex. LOT 1 : ÉTANCHÉITÉ TERRASSE), sans montant">+ Titre de section</button>
+        <button type="button" id="btn-ajouter-colonne" title="Ajouter une colonne au tableau (3 au plus) ; cliquez sur son titre pour le changer">+ Colonne</button>
       </div>
 
       <section class="pied" id="pied">
         <!-- Modalités de paiement : échéancier d'acomptes + moyens de paiement -->
         <div class="modalites" id="modalites">
-          <div class="titre-modalites" id="titre-modalites" title="Cliquez pour modifier les acomptes">MODALITÉS DE PAIEMENT</div>
+          <div class="titre-modalites" id="titre-modalites"><span class="libelle-editable" data-libelle="modalites" contenteditable="plaintext-only" spellcheck="false" title="Cliquez pour modifier ce texte"></span></div>
           <div class="echeancier" id="echeancier" title="Cliquez pour modifier les acomptes"></div>
           <div class="paiements" id="paiements" title="Cliquez pour modifier les moyens de paiement"></div>
           <!-- Bloc masqué (option « sans ») : rappel à l'écran seulement, rien n'est imprimé -->
@@ -113,8 +130,15 @@
             <button type="button" class="aide-modalites" id="aide-paiement">+ Ajouter un moyen de paiement</button>
           </div>
         </div>
+        <!-- Remarque libre (imprimée seulement si elle est remplie) -->
+        <div class="bloc-remarque" id="bloc-remarque">
+          <span class="titre-remarque libelle-editable" data-libelle="remarque" contenteditable="plaintext-only" spellcheck="false" title="Cliquez pour modifier ce texte"></span>
+          <textarea id="champ-remarque" class="champ texte-libre remarque" data-champ="remarque" rows="1"
+                    spellcheck="false" aria-label="Remarque"
+                    placeholder="+ Remarque (facultatif) : garantie, délai d’exécution, validité du devis…"></textarea>
+        </div>
         <p class="arrete">
-          <span id="arrete-phrase"></span><br>
+          <span id="arrete-phrase"><span id="arrete-debut" class="libelle-editable" data-libelle="arreteFacture" contenteditable="plaintext-only" spellcheck="false" title="Cliquez pour modifier ce texte"></span> <span id="arrete-lettres"></span></span><br>
           <span id="arrete-chiffres"></span>
         </p>
         <div class="zone-signature" id="zone-signature" title="Cliquez pour signer">
@@ -125,6 +149,14 @@
       </section>
     </article>
   </main>
+
+  <!-- ===================== Modules de gestion (remplis par ui-*.js) ===================== -->
+  <main class="vue-module" id="vue-salaires" hidden></main>
+  <main class="vue-module" id="vue-depenses" hidden></main>
+  <main class="vue-module" id="vue-bilan" hidden></main>
+
+  <!-- Rapports imprimés (bulletins de paie, état des salaires, dépenses, bilan) : visibles à l'impression seulement -->
+  <div class="rapport-impression" id="rapport-impression" aria-hidden="true"></div>
 
   <!-- Suggestions d'unités (saisie libre possible) -->
   <datalist id="liste-unites"></datalist>
@@ -268,6 +300,55 @@
     <div class="modale-pied"><button type="button" class="principal" data-fermer>OK</button></div>
   </dialog>
 
+  <dialog id="modale-personnaliser" class="modale large" aria-labelledby="titre-personnaliser">
+    <div class="modale-entete">
+      <h2 id="titre-personnaliser">Personnaliser le document</h2>
+      <button type="button" class="fermer" data-fermer tabindex="-1" aria-label="Fermer">×</button>
+    </div>
+    <p class="aide">Tout texte imprimé se change aussi directement sur la page : cliquez dessus et tapez
+      (titres de colonnes, « MONTANT TOTAL », « RESTE À PAYER », « ACOMPTE », phrase d'arrêté…).
+      Les réglages sont repris par « Nouveau ».</p>
+    <h3 class="sous-titre">Colonnes du tableau</h3>
+    <div class="options-colonnes">
+      <label class="case"><input type="checkbox" id="perso-num"> Afficher la colonne N°</label>
+      <label class="case"><input type="checkbox" id="perso-unite"> Afficher la colonne UNITE</label>
+    </div>
+    <div class="liste-colonnes" id="perso-colonnes"></div>
+    <p class="aide" id="perso-aucune-colonne">Aucune colonne ajoutée. Une colonne ajoutée se place après la désignation
+      (ex. LOCALISATION, RÉFÉRENCE, OBSERVATIONS) ; 3 au plus.</p>
+    <button type="button" id="perso-ajouter-colonne">+ Ajouter une colonne</button>
+    <h3 class="sous-titre">Textes du document</h3>
+    <div class="liste-textes" id="perso-textes"></div>
+    <div class="modale-pied">
+      <button type="button" id="perso-retablir" class="danger">Rétablir tous les textes d'origine</button>
+      <span class="espace"></span>
+      <button type="button" class="principal" data-fermer>OK</button>
+    </div>
+  </dialog>
+
+  <dialog id="modale-entreprise" class="modale large" aria-labelledby="titre-entreprise">
+    <div class="modale-entete">
+      <h2 id="titre-entreprise">Mon entreprise</h2>
+      <button type="button" class="fermer" data-fermer tabindex="-1" aria-label="Fermer">×</button>
+    </div>
+    <p class="aide">En-tête et cachet imprimés sur toutes les factures, tous les devis et les bulletins de paie.
+      L'aperçu se met à jour sur la page pendant la saisie.</p>
+    <div class="deux-colonnes">
+      <label class="champ-formulaire">En-tête — 1re ligne : nom de l'entreprise, puis une information par ligne
+        <textarea id="ent-entete" rows="9" spellcheck="false"></textarea>
+      </label>
+      <label class="champ-formulaire">Cachet — 1re ligne : nom, puis une information par ligne
+        <textarea id="ent-cachet" rows="9" spellcheck="false"></textarea>
+      </label>
+    </div>
+    <div class="modale-pied">
+      <button type="button" id="ent-retablir" class="danger">Rétablir l'en-tête d'origine</button>
+      <span class="espace"></span>
+      <button type="button" id="ent-annuler">Annuler</button>
+      <button type="button" id="ent-enregistrer" class="principal">Enregistrer</button>
+    </div>
+  </dialog>
+
   <dialog id="modale-signer" class="modale large" aria-labelledby="titre-signer">
     <div class="modale-entete">
       <h2 id="titre-signer">Signature</h2>
@@ -314,8 +395,18 @@
   <script src="js/numberToWords.js"></script>
   <script src="js/units.js"></script>
   <script src="js/state.js"></script>
+  <script src="js/paie.js"></script>
+  <script src="js/depenses.js"></script>
+  <script src="js/bilan.js"></script>
   <script src="js/signature.js"></script>
   <script src="js/storage.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/modules.js"></script>
+  <script src="js/gestion.js"></script>
+  <script src="js/ui-salaires.js"></script>
+  <script src="js/ui-depenses.js"></script>
+  <script src="js/ui-bilan.js"></script>
+  <script src="js/autotest-gestion.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

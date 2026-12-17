@@ -54,6 +54,9 @@ const dossierDocuments = () => path.join(dossierDonnees(), 'documents');
 const cheminBrouillon = () => path.join(dossierDonnees(), 'brouillon.json');
 const cheminReglages = () => path.join(dossierDonnees(), 'settings.json');
 const cheminSignature = () => path.join(dossierDonnees(), 'signature.png');
+const dossierGestion = () => path.join(dossierDonnees(), 'gestion');
+const NOMS_GESTION = Object.freeze(['salaires', 'depenses']);
+const COPIES_GARDEES = 30; // copies de sécurité quotidiennes gardées par fichier
 
 /** Écrit un fichier de façon atomique (fichier temporaire puis renommage). */
 async function ecrireAtomique(chemin, contenu) {
@@ -182,6 +185,61 @@ ipcMain.handle('brouillon:ecrire', async (_e, brouillon) => {
   return true;
 });
 
+// ---------------------------------------------------------------------------
+// IPC : données de gestion (salaires, dépenses et gaz) + copies de sécurité
+// ---------------------------------------------------------------------------
+
+function verifierNomGestion(nom) {
+  if (!NOMS_GESTION.includes(nom)) throw new Error('Données inconnues : ' + nom);
+  return nom;
+}
+
+ipcMain.handle('gestion:lire', (_e, nom) => lireJson(path.join(dossierGestion(), verifierNomGestion(nom) + '.json'), {}));
+
+ipcMain.handle('gestion:ecrire', async (_e, nom, donnees) => {
+  const chemin = path.join(dossierGestion(), verifierNomGestion(nom) + '.json');
+  const contenu = JSON.stringify(donnees, null, 1);
+  if (contenu.length > 50 * 1024 * 1024) throw new Error('Données trop volumineuses');
+  await ecrireAtomique(chemin, contenu);
+  // Une copie de sécurité par jour (les 30 dernières sont gardées)
+  try {
+    const dossierCopies = path.join(dossierGestion(), 'copies');
+    const copie = path.join(dossierCopies, nom + '-' + Calc.dateIso(new Date()) + '.json');
+    if (!fs.existsSync(copie)) {
+      await ecrireAtomique(copie, contenu);
+      const anciennes = (await fsp.readdir(dossierCopies)).filter((f) => f.startsWith(nom + '-') && f.endsWith('.json')).sort();
+      for (const f of anciennes.slice(0, Math.max(0, anciennes.length - COPIES_GARDEES))) {
+        await fsp.rm(path.join(dossierCopies, f), { force: true });
+      }
+    }
+  } catch (erreur) {
+    console.error('Copie de sécurité non faite', erreur);
+  }
+  return true;
+});
+
+// Sauvegarde complète (documents, salaires, dépenses, réglages, signature) dans un dossier choisi
+ipcMain.handle('sauvegarde:exporter', async () => {
+  const choix = await dialog.showOpenDialog(fenetre, {
+    title: 'Choisir où copier la sauvegarde (ex. une clé USB)',
+    buttonLabel: 'Sauvegarder ici',
+    properties: ['openDirectory', 'createDirectory']
+  });
+  if (choix.canceled || !choix.filePaths || !choix.filePaths[0]) return null;
+  const horodatage = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', 'h');
+  const destination = path.join(choix.filePaths[0], 'DevisPro-sauvegarde-' + horodatage);
+  await fsp.mkdir(destination, { recursive: true });
+  let elements = 0;
+  for (const nom of ['documents', 'gestion', 'settings.json', 'signature.png', 'brouillon.json']) {
+    const source = path.join(dossierDonnees(), nom);
+    if (!fs.existsSync(source)) continue;
+    await fsp.cp(source, path.join(destination, nom), { recursive: true });
+    elements += 1;
+  }
+  fichiersExportes.add(destination); // le bouton « Ouvrir » de la notification peut ouvrir ce dossier
+  return { chemin: destination, elements };
+});
+
 ipcMain.handle('reglages:lire', () => lireJson(cheminReglages(), {}));
 
 ipcMain.handle('reglages:ecrire', async (_e, reglages) => {
@@ -284,9 +342,18 @@ ipcMain.handle('imprimer', () => new Promise((resoudre) => {
   });
 }));
 
+// Autotest : réponses préparées pour les questions (aucune fenêtre bloquante ne s'ouvre)
+const reponsesSelftest = [];
+
 ipcMain.handle('dialogue:question', async (_e, options) => {
   const o = options || {};
   const boutons = Array.isArray(o.boutons) && o.boutons.length ? o.boutons.map(String) : ['OK', 'Annuler'];
+  if (MODE_SELFTEST) {
+    const annuler = Number.isInteger(o.annuler) ? o.annuler : boutons.length - 1;
+    const reponse = reponsesSelftest.length ? reponsesSelftest.shift() : annuler;
+    console.log('[selftest] question « ' + String(o.message || '') + ' » → ' + (boutons[reponse] || reponse));
+    return reponse;
+  }
   const { response } = await dialog.showMessageBox(fenetre, {
     type: o.type || 'question',
     title: 'DevisPro',
@@ -359,6 +426,24 @@ ipcMain.handle('selftest:exporter', async (_e, nom) => {
   const pages = (pdf.toString('latin1').match(/\/Type\s*\/Page[^s]/g) || []).length;
   console.log('[selftest] exporté : ' + path.join(dossier, base + '.pdf') + ' (' + pages + ' page(s)) + .png');
   return { dossier, pages };
+});
+
+// Capture de l'écran tel qu'affiché (modules de gestion) : dist/selftest/<nom>.png
+ipcMain.handle('selftest:ecran', async (_e, nom) => {
+  if (!MODE_SELFTEST) throw new Error('Réservé à l’autotest');
+  const base = path.basename(String(nom || 'ecran')).replace(/[^A-Za-z0-9_-]/g, '-');
+  await fsp.mkdir(dossierSelftest(), { recursive: true });
+  const image = await fenetre.webContents.capturePage();
+  await fsp.writeFile(path.join(dossierSelftest(), base + '.png'), image.toPNG());
+  console.log('[selftest] écran capturé : ' + base + '.png');
+  return true;
+});
+
+// Réponse (index du bouton) à donner à la prochaine question de l'interface
+ipcMain.handle('selftest:repondre', (_e, choix) => {
+  if (!MODE_SELFTEST) throw new Error('Réservé à l’autotest');
+  reponsesSelftest.push(Number(choix) || 0);
+  return true;
 });
 
 // Frappe réelle au clavier (caractère par caractère) dans le champ qui a le focus

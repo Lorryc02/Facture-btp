@@ -1,0 +1,342 @@
+/*
+ * depenses.js — dépenses, charges et bonbonnes de gaz (fonctions pures, testées).
+ *
+ * Données (userData/gestion/depenses.json) :
+ * {
+ *   version,
+ *   depenses: [{ id, date, categorie, libelle, chantier, fournisseur, quantite, prixUnitaire, montant,
+ *                mode, justificatif, note, gaz: { typeId, nombre } | null, recurrenteId }],
+ *   gaz: { types: [{ id, nom, prix, seuil }],
+ *          mouvements: [{ id, date, typeId, sorte: 'consommation'|'ajustement', nombre, chantier, note }] },
+ *   recurrentes: [{ id, libelle, categorie, montant, jour, actif }],
+ *   generees: { 'AAAA-MM': [idRecurrente…] }
+ * }
+ *
+ * Bonbonnes de gaz :
+ *  - un ACHAT est une dépense de catégorie « gaz » (nombre de bonbonnes pleines × prix) : il remplit le stock ;
+ *  - une CONSOMMATION (sortie vers un chantier) vide le stock et donne le coût du gaz par chantier,
+ *    au coût moyen d'achat de ce type de bonbonne ;
+ *  - un AJUSTEMENT (inventaire, casse, perte) corrige le stock (+ ou −).
+ * Le coût d'un chantier = dépenses directes rattachées au chantier (hors achats de gaz, qui vont au stock)
+ * + gaz consommé sur ce chantier.
+ *
+ * Fonctionne dans l'interface (objet global `Depenses`) et dans Node (tests).
+ */
+(function (racine, fabrique) {
+  'use strict';
+  const estNode = typeof module === 'object' && module.exports;
+  const api = estNode ? fabrique(require('./calc.js')) : fabrique(racine.Calc);
+  if (estNode) module.exports = api;
+  else racine.Depenses = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (Calc) {
+  'use strict';
+
+  const VERSION = 1;
+
+  /** Catégories (adaptées à une entreprise d'étanchéité). */
+  const CATEGORIES = Object.freeze([
+    { id: 'gaz', nom: 'Gaz (bonbonnes)' },
+    { id: 'materiaux', nom: 'Matériaux (membranes, bitume, primaire…)' },
+    { id: 'carburant', nom: 'Carburant' },
+    { id: 'transport', nom: 'Transport et location' },
+    { id: 'outillage', nom: 'Outillage et équipements' },
+    { id: 'soustraitance', nom: 'Main-d’œuvre extérieure' },
+    { id: 'loyer', nom: 'Loyer' },
+    { id: 'energie', nom: 'Électricité et eau' },
+    { id: 'telephone', nom: 'Téléphone et internet' },
+    { id: 'vehicule', nom: 'Entretien véhicule' },
+    { id: 'impots', nom: 'Impôts et taxes' },
+    { id: 'banque', nom: 'Frais bancaires' },
+    { id: 'divers', nom: 'Divers' }
+  ].map(Object.freeze));
+
+  const MODES = Object.freeze([
+    { id: 'especes', nom: 'Espèces' },
+    { id: 'virement', nom: 'Virement' },
+    { id: 'cheque', nom: 'Chèque' },
+    { id: 'credit', nom: 'À crédit (à payer)' },
+    { id: 'autre', nom: 'Autre' }
+  ].map(Object.freeze));
+
+  /** Types de bonbonnes proposés au départ (prix et seuils modifiables). */
+  const TYPES_GAZ_DEFAUT = Object.freeze([
+    Object.freeze({ id: 'g12', nom: 'Bonbonne 12,5 kg', prix: 0, seuil: 3 }),
+    Object.freeze({ id: 'g35', nom: 'Bonbonne 35 kg', prix: 0, seuil: 2 })
+  ]);
+
+  const JOURS_MOYENNE = 30; // période pour la consommation moyenne et l'autonomie
+
+  const objet = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  const texte = (v, longueur) => (typeof v === 'string' ? v : (typeof v === 'number' ? String(v) : '')).slice(0, longueur || 300);
+  const dateOk = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '');
+  const idOk = (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : '');
+  const nomCategorie = (id) => (CATEGORIES.find((c) => c.id === id) || CATEGORIES[CATEGORIES.length - 1]).nom;
+  let compteur = 0;
+
+  function nouvelId(prefixe) {
+    compteur = (compteur + 1) % 1000;
+    return prefixe + Date.now().toString(36) + compteur.toString(36) + Math.floor(Math.random() * 1296).toString(36);
+  }
+
+  /** Montant d'une dépense : quantité × prix unitaire s'ils sont donnés, sinon le montant saisi. */
+  function montantDepense(d) {
+    if (d.quantite !== null && d.quantite !== undefined && d.prixUnitaire !== null && d.prixUnitaire !== undefined
+      && String(d.quantite) !== '' && String(d.prixUnitaire) !== '' && Calc.lireEntier(d.prixUnitaire) > 0) {
+      return Calc.montantLigne(d.quantite, d.prixUnitaire);
+    }
+    return Math.max(0, Calc.lireEntier(d.montant));
+  }
+
+  // ---------------------------------------------------------------- Créations
+
+  function nouvelleDepense(date) {
+    return {
+      id: nouvelId('d'), date: date || Calc.dateIso(new Date()), categorie: 'divers', libelle: '', chantier: '', fournisseur: '',
+      quantite: null, prixUnitaire: null, montant: 0, mode: 'especes', justificatif: '', note: '', gaz: null, recurrenteId: ''
+    };
+  }
+
+  function nouveauMouvement(sorte, typeId, date, nombre, chantier, note) {
+    return { id: nouvelId('m'), date: date || Calc.dateIso(new Date()), typeId, sorte, nombre, chantier: chantier || '', note: note || '' };
+  }
+
+  // ---------------------------------------------------------------- Normalisation
+
+  function normaliserDepense(source) {
+    const d = objet(source);
+    const categorie = CATEGORIES.some((c) => c.id === d.categorie) ? d.categorie : 'divers';
+    const gaz = objet(d.gaz);
+    const resultat = {
+      id: idOk(d.id) || nouvelId('d'),
+      date: dateOk(d.date) || Calc.dateIso(new Date()),
+      categorie,
+      libelle: texte(d.libelle, 200),
+      chantier: texte(d.chantier, 160),
+      fournisseur: texte(d.fournisseur, 120),
+      quantite: d.quantite === null || d.quantite === undefined || d.quantite === '' ? null : Calc.lireDecimal(d.quantite),
+      prixUnitaire: d.prixUnitaire === null || d.prixUnitaire === undefined || d.prixUnitaire === '' ? null : Math.max(0, Calc.lireEntier(d.prixUnitaire)),
+      montant: 0,
+      mode: MODES.some((m) => m.id === d.mode) ? d.mode : 'especes',
+      justificatif: texte(d.justificatif, 80),
+      note: texte(d.note, 500),
+      gaz: categorie === 'gaz' && idOk(gaz.typeId) ? { typeId: gaz.typeId, nombre: Math.max(0, Calc.lireDecimal(gaz.nombre)) } : null,
+      recurrenteId: idOk(d.recurrenteId)
+    };
+    resultat.montant = montantDepense(Object.assign({}, resultat, { montant: d.montant }));
+    return resultat;
+  }
+
+  function normaliser(source) {
+    const s = objet(source);
+    const gaz = objet(s.gaz);
+    const types = Array.isArray(gaz.types) && gaz.types.length
+      ? gaz.types.map(objet).filter((t) => idOk(t.id)).map((t) => ({
+        id: t.id, nom: texte(t.nom, 80) || 'Bonbonne', prix: Math.max(0, Calc.lireEntier(t.prix)), seuil: Math.max(0, Calc.lireDecimal(t.seuil))
+      }))
+      : TYPES_GAZ_DEFAUT.map((t) => Object.assign({}, t));
+    const generees = {};
+    Object.entries(objet(s.generees)).forEach(([periode, ids]) => {
+      if (/^\d{4}-\d{2}$/.test(periode) && Array.isArray(ids)) generees[periode] = ids.filter(idOk);
+    });
+    return {
+      version: VERSION,
+      depenses: (Array.isArray(s.depenses) ? s.depenses : []).map(normaliserDepense),
+      gaz: {
+        types,
+        mouvements: (Array.isArray(gaz.mouvements) ? gaz.mouvements : []).map(objet)
+          .filter((m) => idOk(m.typeId))
+          .map((m) => ({
+            id: idOk(m.id) || nouvelId('m'),
+            date: dateOk(m.date) || Calc.dateIso(new Date()),
+            typeId: m.typeId,
+            sorte: m.sorte === 'ajustement' ? 'ajustement' : 'consommation',
+            nombre: m.sorte === 'ajustement' ? Calc.lireDecimal(m.nombre) : Math.max(0, Calc.lireDecimal(m.nombre)),
+            chantier: texte(m.chantier, 160),
+            note: texte(m.note, 200)
+          }))
+      },
+      recurrentes: (Array.isArray(s.recurrentes) ? s.recurrentes : []).map(objet).map((r) => ({
+        id: idOk(r.id) || nouvelId('r'),
+        libelle: texte(r.libelle, 200),
+        categorie: CATEGORIES.some((c) => c.id === r.categorie) ? r.categorie : 'divers',
+        montant: Math.max(0, Calc.lireEntier(r.montant)),
+        jour: Calc.borner(Calc.lireEntier(r.jour) || 1, 1, 28),
+        actif: r.actif !== false
+      })),
+      generees
+    };
+  }
+
+  // ---------------------------------------------------------------- Dépenses
+
+  const dansPeriode = (date, debut, fin) => (!debut || date >= debut) && (!fin || date <= fin);
+
+  /** Total, nombre et répartition par catégorie des dépenses entre deux dates (incluses). */
+  function totaux(donnees, debut, fin) {
+    const liste = donnees.depenses.filter((d) => dansPeriode(d.date, debut, fin));
+    const parCategorie = CATEGORIES.map((c) => {
+      const items = liste.filter((d) => d.categorie === c.id);
+      return { categorie: c.id, nom: c.nom, total: items.reduce((t, d) => t + d.montant, 0), nombre: items.length };
+    }).filter((c) => c.nombre > 0).sort((a, b) => b.total - a.total);
+    return {
+      nombre: liste.length,
+      total: liste.reduce((t, d) => t + d.montant, 0),
+      aPayer: liste.filter((d) => d.mode === 'credit').reduce((t, d) => t + d.montant, 0),
+      parCategorie
+    };
+  }
+
+  /** Dépenses de chaque mois d'une année (12 montants). */
+  function parMois(donnees, annee) {
+    const mois = new Array(12).fill(0);
+    donnees.depenses.forEach((d) => {
+      if (d.date.slice(0, 4) === String(annee)) mois[Number(d.date.slice(5, 7)) - 1] += d.montant;
+    });
+    return mois;
+  }
+
+  // ---------------------------------------------------------------- Gaz
+
+  /** Coût moyen d'achat (CMP) d'un type de bonbonne : total payé ÷ nombre acheté (sinon prix du type). */
+  function coutMoyen(donnees, typeId) {
+    const achats = donnees.depenses.filter((d) => d.gaz && d.gaz.typeId === typeId && d.gaz.nombre > 0);
+    const nombre = achats.reduce((t, d) => t + d.gaz.nombre, 0);
+    const montant = achats.reduce((t, d) => t + d.montant, 0);
+    if (nombre > 0) return Math.round(montant / nombre);
+    const type = donnees.gaz.types.find((t) => t.id === typeId);
+    return type ? type.prix : 0;
+  }
+
+  const arrondi2 = (n) => Math.round(n * 100) / 100;
+
+  /**
+   * État du stock de chaque type de bonbonne à une date (incluse) :
+   * achetées, consommées, ajustements, stock, coût moyen, consommation des 30 derniers jours,
+   * autonomie estimée en jours et alerte « stock bas » (stock ≤ seuil).
+   */
+  function stockGaz(donnees, date) {
+    const jour = date || Calc.dateIso(new Date());
+    const debutMoyenne = Calc.dateIso(new Date(new Date(jour + 'T12:00:00').getTime() - (JOURS_MOYENNE - 1) * 86400000));
+    return donnees.gaz.types.map((type) => {
+      const achats = donnees.depenses.filter((d) => d.gaz && d.gaz.typeId === type.id && d.date <= jour);
+      const mouvements = donnees.gaz.mouvements.filter((m) => m.typeId === type.id && m.date <= jour);
+      const achetees = arrondi2(achats.reduce((t, d) => t + d.gaz.nombre, 0));
+      const consommees = arrondi2(mouvements.filter((m) => m.sorte === 'consommation').reduce((t, m) => t + m.nombre, 0));
+      const ajustement = arrondi2(mouvements.filter((m) => m.sorte === 'ajustement').reduce((t, m) => t + m.nombre, 0));
+      const stock = arrondi2(achetees - consommees + ajustement);
+      const recentes = arrondi2(mouvements.filter((m) => m.sorte === 'consommation' && m.date >= debutMoyenne)
+        .reduce((t, m) => t + m.nombre, 0));
+      const parJour = recentes / JOURS_MOYENNE;
+      return {
+        type,
+        achetees,
+        consommees,
+        ajustement,
+        stock,
+        coutMoyen: coutMoyen(donnees, type.id),
+        valeurStock: Math.round(Math.max(0, stock) * coutMoyen(donnees, type.id)),
+        consommation30j: recentes,
+        autonomieJours: parJour > 0 ? Math.floor(Math.max(0, stock) / parJour) : null,
+        alerte: stock <= type.seuil
+      };
+    });
+  }
+
+  /** Bonbonnes consommées entre deux dates, par type : nombre et coût (au coût moyen). */
+  function consommationGaz(donnees, debut, fin) {
+    return donnees.gaz.types.map((type) => {
+      const nombre = arrondi2(donnees.gaz.mouvements
+        .filter((m) => m.typeId === type.id && m.sorte === 'consommation' && dansPeriode(m.date, debut, fin))
+        .reduce((t, m) => t + m.nombre, 0));
+      return { type, nombre, cout: Math.round(nombre * coutMoyen(donnees, type.id)) };
+    });
+  }
+
+  // ---------------------------------------------------------------- Chantiers
+
+  const cleChantier = (nom) => String(nom || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+  /**
+   * Coût par chantier entre deux dates : dépenses directes rattachées au chantier (hors achats de gaz,
+   * qui vont au stock) + gaz consommé sur le chantier au coût moyen. Triés du plus coûteux au moins coûteux.
+   */
+  function chantiers(donnees, debut, fin) {
+    const parCle = new Map();
+    const fiche = (nom) => {
+      const cle = cleChantier(nom);
+      if (!parCle.has(cle)) parCle.set(cle, { chantier: String(nom).trim(), depenses: 0, nombreDepenses: 0, bonbonnes: 0, coutGaz: 0, total: 0 });
+      return parCle.get(cle);
+    };
+    donnees.depenses.forEach((d) => {
+      if (!cleChantier(d.chantier) || d.gaz || !dansPeriode(d.date, debut, fin)) return;
+      const f = fiche(d.chantier);
+      f.depenses += d.montant;
+      f.nombreDepenses += 1;
+    });
+    donnees.gaz.mouvements.forEach((m) => {
+      if (m.sorte !== 'consommation' || !cleChantier(m.chantier) || !dansPeriode(m.date, debut, fin)) return;
+      const f = fiche(m.chantier);
+      f.bonbonnes = arrondi2(f.bonbonnes + m.nombre);
+      f.coutGaz += Math.round(m.nombre * coutMoyen(donnees, m.typeId));
+    });
+    return Array.from(parCle.values()).map((f) => Object.assign(f, { total: f.depenses + f.coutGaz }))
+      .sort((a, b) => b.total - a.total);
+  }
+
+  /** Noms de chantiers déjà utilisés (suggestions de saisie). */
+  function nomsChantiers(donnees) {
+    const noms = new Map();
+    donnees.depenses.forEach((d) => { if (cleChantier(d.chantier)) noms.set(cleChantier(d.chantier), d.chantier.trim()); });
+    donnees.gaz.mouvements.forEach((m) => { if (cleChantier(m.chantier)) noms.set(cleChantier(m.chantier), m.chantier.trim()); });
+    return Array.from(noms.values()).sort((a, b) => a.localeCompare(b, 'fr'));
+  }
+
+  // ---------------------------------------------------------------- Charges récurrentes
+
+  /** Charges mensuelles actives pas encore créées pour ce mois. */
+  function chargesAGenerer(donnees, periode) {
+    const deja = new Set(donnees.generees[periode] || []);
+    return donnees.recurrentes.filter((r) => r.actif && !deja.has(r.id));
+  }
+
+  /** Crée les dépenses du mois pour les charges mensuelles (modifie `donnees`) ; renvoie le nombre créé. */
+  function genererCharges(donnees, periode) {
+    const aCreer = chargesAGenerer(donnees, periode);
+    aCreer.forEach((r) => {
+      const depense = normaliserDepense({
+        date: periode + '-' + String(r.jour).padStart(2, '0'),
+        categorie: r.categorie,
+        libelle: r.libelle,
+        montant: r.montant,
+        mode: 'especes',
+        recurrenteId: r.id
+      });
+      donnees.depenses.push(depense);
+    });
+    donnees.generees[periode] = (donnees.generees[periode] || []).concat(aCreer.map((r) => r.id));
+    return aCreer.length;
+  }
+
+  return {
+    VERSION,
+    CATEGORIES,
+    MODES,
+    TYPES_GAZ_DEFAUT,
+    nomCategorie,
+    nouvelId,
+    montantDepense,
+    nouvelleDepense,
+    nouveauMouvement,
+    normaliser,
+    normaliserDepense,
+    totaux,
+    parMois,
+    coutMoyen,
+    stockGaz,
+    consommationGaz,
+    chantiers,
+    nomsChantiers,
+    chargesAGenerer,
+    genererCharges
+  };
+});

@@ -197,6 +197,33 @@ input.champ.numero {
   min-width: 0;
 }
 
+/* Textes libres : avant le tableau et remarque (imprimés seulement s'ils sont remplis) */
+.texte-libre.introduction {
+  margin-top: 4mm;
+  font-size: 10pt;
+  line-height: 1.35;
+}
+
+.bloc-remarque {
+  margin-top: 5mm;
+  font-size: 10pt;
+  line-height: 1.35;
+}
+
+.titre-remarque {
+  font-weight: bold;
+  text-decoration: underline;
+}
+
+.texte-libre.remarque {
+  margin-top: 1mm;
+}
+
+/* Texte imprimé modifiable d'un clic : aucun cadre, il s'imprime comme du texte */
+.libelle-editable {
+  outline: none;
+}
+
 /* -------------------------------------------------------------- Tableau */
 
 .tableau {
@@ -207,12 +234,7 @@ input.champ.numero {
   font-size: 10pt;
 }
 
-.col-num { width: var(--largeur-col-num); }
-.col-designation { width: 50%; }
-.col-unite { width: 7%; }
-.col-quantite { width: 9%; }
-.col-pu { width: 13%; }
-.col-montant { width: 13%; }
+/* Largeurs des colonnes : fixées par app.js (<colgroup>), selon les colonnes affichées */
 
 .tableau th,
 .tableau td {
@@ -249,9 +271,29 @@ input.champ.numero {
 .c-pu,
 .c-montant { text-align: right; padding-right: 3.5mm !important; }
 
-.c-num,
-.c-montant {
+.tableau tbody td {
   position: relative; /* ancre des boutons de ligne (écran) */
+}
+
+/* Colonnes ajoutées : texte libre, retour à la ligne */
+.c-extra {
+  text-align: left;
+}
+
+.tableau th.th-extra {
+  position: relative;
+  white-space: normal;
+  line-height: 1.15;
+}
+
+/* Titre de section : texte en gras sur toute la largeur, sans montant */
+.tableau tr.titre td.c-titre {
+  text-align: left;
+  font-weight: bold;
+}
+
+.tableau tr.titre .designation {
+  font-weight: bold;
 }
 
 .montant {
@@ -340,11 +382,17 @@ input.champ.numero {
 }
 
 /* Espacement porté par les cellules : une colonne « (déduit) » vide ne laisse pas de trou */
-.echeancier > :not(.n-acompte) {
+/* Chaque acompte est une ligne « display: contents » : ses 5 morceaux restent dans la grille */
+.ligne-acompte,
+.ligne-paiement {
+  display: contents;
+}
+
+.ligne-acompte > :not(.n-acompte) {
   padding-left: 3mm;
 }
 
-.echeancier > .etat-acompte:empty {
+.ligne-acompte > .etat-acompte.vide {
   padding-left: 0;
 }
 
@@ -473,6 +521,17 @@ input.champ.numero {
   .champ::placeholder {
     visibility: hidden !important;
     color: transparent !important;
+  }
+
+  /* Textes libres vides : rien n'est imprimé */
+  .texte-libre.introduction.vide,
+  .bloc-remarque.vide {
+    display: none !important;
+  }
+
+  .libelle-editable {
+    outline: none !important;
+    caret-color: transparent !important;
   }
 
   .champ,

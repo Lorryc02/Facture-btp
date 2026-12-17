@@ -1,0 +1,181 @@
+/*
+ * rapports.css — rapports imprimés / exportés en PDF depuis les modules de gestion :
+ * bulletins de paie, état des salaires, dépenses, bilan.
+ * Pendant l'export, <html> porte la classe « mode-rapport » : la page du devis / de la facture
+ * est masquée et seul le rapport (#rapport-impression) est imprimé (A4, marges 12 mm de @page).
+ */
+
+.rapport-impression {
+  display: none;
+}
+
+/* Autotest : le rapport est aussi affiché à l'écran pour la capture PNG */
+html.mode-rapport-ecran body > :not(.rapport-impression) {
+  display: none !important;
+}
+
+html.mode-rapport-ecran .rapport-impression {
+  display: block;
+  overflow: auto;
+  box-sizing: border-box;
+  width: 210mm;
+  margin: 0 auto;
+  padding: 12mm;
+  background: #fff;
+}
+
+@media print {
+  html.mode-rapport .zone-travail,
+  html.mode-rapport .page {
+    display: none !important;
+  }
+
+  html.mode-rapport .rapport-impression {
+    display: block;
+    width: auto;
+    margin: 0;
+    padding: 0;
+  }
+}
+
+/* ------------------------------------------------------------------ Mise en page des rapports */
+
+.rapport {
+  color: #000;
+  font-family: Arial, "Liberation Sans", Helvetica, sans-serif;
+  font-size: 10pt;
+  line-height: 1.35;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+.rapport + .rapport {
+  break-before: page;
+}
+
+.rapport-entete {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 10mm;
+  margin-bottom: 6mm;
+  padding-bottom: 3mm;
+  border-bottom: 1.5pt solid #0070C0;
+}
+
+.rapport-emetteur {
+  font-size: 9pt;
+  line-height: 1.4;
+}
+
+.rapport-emetteur .nom {
+  font-size: 11pt;
+  font-weight: 700;
+}
+
+.rapport-titre {
+  text-align: right;
+}
+
+.rapport-titre h1 {
+  margin: 0;
+  color: #0070C0;
+  font-size: 16pt;
+  letter-spacing: 0.5pt;
+}
+
+.rapport-titre .sous-titre {
+  margin-top: 1mm;
+  font-size: 10.5pt;
+  font-weight: 700;
+}
+
+.rapport-section {
+  margin: 6mm 0 2mm;
+  font-size: 11pt;
+  break-after: avoid;
+}
+
+.rapport-tableau {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 2mm 0;
+}
+
+.rapport-tableau th,
+.rapport-tableau td {
+  padding: 1.6mm 2mm;
+  border: 0.6pt solid #555;
+  text-align: left;
+  vertical-align: top;
+}
+
+.rapport-tableau th {
+  background: #e3edf7;
+  font-size: 9pt;
+  font-weight: 700;
+}
+
+.rapport-tableau .nombre {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.rapport-tableau tfoot td {
+  background: #f0f3f6;
+  font-weight: 700;
+}
+
+.rapport-tableau tr {
+  break-inside: avoid;
+}
+
+.rapport-note,
+.rapport-lettres {
+  margin: 3mm 0;
+  font-size: 9.5pt;
+}
+
+.rapport-lettres {
+  font-weight: 700;
+}
+
+/* ------------------------------------------------------------------ Bulletin de paie */
+
+.rapport-identite {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1.5mm 8mm;
+  margin-bottom: 5mm;
+  padding: 3mm 4mm;
+  border: 0.6pt solid #555;
+}
+
+.rapport-identite .etiquette {
+  color: #444;
+}
+
+.rapport-tableau.bulletin tr.sous-total td {
+  background: #f0f3f6;
+  font-weight: 700;
+}
+
+.rapport-tableau.bulletin tr.net td {
+  background: #e3edf7;
+  font-size: 11pt;
+  font-weight: 700;
+}
+
+.rapport-signatures {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20mm;
+  margin-top: 10mm;
+  break-inside: avoid;
+}
+
+.rapport-signatures .ligne-signature {
+  height: 22mm;
+  border-bottom: 0.6pt solid #555;
+}

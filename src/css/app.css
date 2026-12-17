@@ -31,6 +31,74 @@ body {
   color: var(--ui-texte);
 }
 
+/* ---------------------------------------------------------- Barre des modules */
+
+.barre-modules {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 0;
+  background: #142029;
+  color: #fff;
+}
+
+.barre-modules .onglets {
+  display: flex;
+  gap: 2px;
+}
+
+.barre-modules .onglets button {
+  padding: 7px 14px 8px;
+  border: 0;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: #b8c4cf;
+  font: 600 13px var(--ui-police);
+  cursor: pointer;
+}
+
+.barre-modules .onglets button:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.barre-modules .onglets button[aria-selected="true"] {
+  background: var(--ui-barre);
+  color: #fff;
+}
+
+.barre-modules .actions-globales {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 4px;
+}
+
+.barre-modules .actions-globales button {
+  padding: 4px 9px;
+  border: 1px solid #2f4253;
+  border-radius: 4px;
+  background: transparent;
+  color: #d5dde4;
+  font: 12px var(--ui-police);
+  cursor: pointer;
+}
+
+.barre-modules .actions-globales button:hover {
+  background: #2f4253;
+  color: #fff;
+}
+
+/* Un élément masqué l'est vraiment, même s'il a un « display » à lui */
+.barre-outils[hidden],
+.zone-travail[hidden],
+.vue-module[hidden],
+.etat-document[hidden] {
+  display: none !important;
+}
+
 /* ---------------------------------------------------------- Barre d'outils */
 
 .barre-outils {
@@ -96,7 +164,7 @@ body {
 }
 
 .etat-document {
-  margin-left: auto;
+  margin-right: 6px;
   font-size: 12px;
   color: #b8c4cf;
 }
@@ -120,6 +188,65 @@ body {
 
 /* Aides d'édition, uniquement à l'écran */
 @media screen {
+  /* Textes imprimés modifiables : contour pointillé au survol, comme les champs */
+  .libelle-editable {
+    cursor: text;
+    border-radius: 2px;
+  }
+
+  .libelle-editable:hover {
+    outline: 1px dashed rgba(0, 112, 192, 0.45) !important;
+    outline-offset: 1px;
+  }
+
+  .libelle-editable:focus {
+    outline: 1px dashed rgba(0, 112, 192, 0.95) !important;
+    outline-offset: 1px;
+    background: rgba(0, 112, 192, 0.06);
+  }
+
+  /* Texte vidé : une petite marque reste cliquable à l'écran (rien n'est imprimé) */
+  .libelle-editable:empty::before {
+    content: "…";
+    color: #b8c2cc;
+  }
+
+  /* Bouton × d'une colonne ajoutée, au survol de son titre */
+  .retirer-colonne {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 15px;
+    height: 15px;
+    padding: 0;
+    border: 1px solid var(--ui-bordure);
+    border-radius: 3px;
+    background: #fff;
+    color: var(--ui-gris);
+    font: 11px/1 var(--ui-police);
+    cursor: pointer;
+    opacity: 0;
+  }
+
+  th:hover .retirer-colonne,
+  .retirer-colonne:focus {
+    opacity: 1;
+  }
+
+  .retirer-colonne:hover {
+    border-color: var(--ui-danger);
+    color: var(--ui-danger);
+  }
+
+  /* Textes libres vides : discrets à l'écran */
+  .texte-libre.vide::placeholder {
+    color: #b8c2cc;
+  }
+
+  .bloc-remarque.vide .titre-remarque {
+    color: #b8c2cc;
+  }
+
   .champ::placeholder {
     color: #a7b2bd;
     opacity: 1;
@@ -240,7 +367,7 @@ body {
 }
 
 .actions-droite { right: -14.5mm; }
-.actions-gauche { left: -11.5mm; }
+.actions-gauche { left: -16.5mm; }
 
 .ligne:hover .actions-ligne,
 .ligne:focus-within .actions-ligne {
@@ -275,6 +402,7 @@ body {
 }
 
 .ajout-ligne button {
+  margin-right: 4px;
   padding: 3px 10px;
   border: 1px dashed #9fb3c8;
   border-radius: 4px;
@@ -754,6 +882,94 @@ body {
   font-weight: 600;
 }
 
+/* Personnaliser */
+.modale .sous-titre {
+  margin: 14px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ui-texte);
+}
+
+.options-colonnes .case {
+  margin-right: 18px;
+}
+
+.liste-colonnes .ligne-colonne {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+.liste-colonnes input {
+  padding: 5px 7px;
+  border: 1px solid var(--ui-bordure);
+  border-radius: 4px;
+  font: 13px var(--ui-police);
+}
+
+.liste-colonnes .titre-colonne {
+  flex: 1;
+}
+
+.liste-colonnes .largeur-colonne {
+  width: 46px;
+  text-align: right;
+}
+
+.liste-colonnes .unite {
+  font-size: 12px;
+  color: var(--ui-gris);
+}
+
+.liste-colonnes button {
+  padding: 3px 8px !important;
+}
+
+.liste-textes {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 4px;
+  max-height: 38vh;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.liste-textes .ligne-texte {
+  display: grid;
+  grid-template-columns: 220px 1fr 30px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ui-gris);
+}
+
+.liste-textes input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--ui-bordure);
+  border-radius: 4px;
+  font: 13px var(--ui-police);
+  color: var(--ui-texte);
+}
+
+.liste-textes .retablir {
+  padding: 3px 0 !important;
+}
+
+#ent-entete,
+#ent-cachet {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--ui-bordure);
+  border-radius: 4px;
+  font: 13px/1.5 var(--ui-police);
+  color: var(--ui-texte);
+  resize: vertical;
+}
+
 /* Signature */
 .outils-signature {
   display: flex;
@@ -869,7 +1085,9 @@ body {
     background: #fff;
   }
 
+  .barre-modules,
   .barre-outils,
+  .vue-module,
   dialog,
   .notification,
   .ecran-seulement {

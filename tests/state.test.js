@@ -74,3 +74,32 @@ test('remise et option des modalités normalisées (anciens documents compris)',
   assert.equal(doc.afficherModalites, false);
   assert.equal(Etat.normaliser({ remise: { active: true, taux: 250 } }).remise.taux, 100);
 });
+
+test('document modifiable : textes, colonnes ajoutées, titres de section, textes libres', () => {
+  const doc = Etat.normaliser({
+    libelles: { reste: 'NET À PAYER', inconnu: 'x', acompte: 42 },
+    colonnes: [{ id: 'c1', titre: 'LOT', largeur: 50 }, { id: 'c1', titre: 'doublon' }, { id: '../x' }, { id: 'c2' }, { id: 'c3' }, { id: 'c4' }],
+    masquer: { unite: true },
+    lignes: [{ type: 'titre', designation: 'LOT 1' }, { designation: 'Membrane', extra: { c1: 'Terrasse', mal: 'x', c2: 5 } }],
+    introduction: 'Suite à votre demande',
+    remarque: 'Garantie 10 ans'
+  });
+  assert.deepEqual(doc.libelles, { reste: 'NET À PAYER' });
+  assert.equal(Etat.libelle(doc, 'reste'), 'NET À PAYER');
+  assert.equal(Etat.libelle(doc, 'ttc'), 'MONTANT TOTAL TTC');
+  assert.deepEqual(doc.colonnes.map((c) => [c.id, c.largeur]), [['c1', 30], ['c2', 12], ['c3', 12]]);
+  assert.deepEqual(doc.masquer, { num: false, unite: true });
+  assert.equal(doc.lignes[0].type, 'titre');
+  assert.equal(doc.lignes[1].type, 'article');
+  assert.deepEqual(doc.lignes[1].extra, { c1: 'Terrasse' });
+  assert.equal(doc.introduction, 'Suite à votre demande');
+  assert.equal(doc.remarque, 'Garantie 10 ans');
+  assert.equal(Etat.nouvelleColonne(doc).id, 'c4');
+  // Un texte vidé volontairement reste vide (il n'est pas remplacé par celui d'origine)
+  assert.equal(Etat.libelle(Etat.normaliser({ libelles: { objet: '' } }), 'objet'), '');
+  // Ancien document : valeurs par défaut
+  const ancien = Etat.normaliser({ lignes: [{ designation: 'x' }] });
+  assert.deepEqual(ancien.colonnes, []);
+  assert.deepEqual(ancien.libelles, {});
+  assert.equal(ancien.lignes[0].type, 'article');
+});

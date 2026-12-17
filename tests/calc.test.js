@@ -95,6 +95,17 @@ test('TVA : arrondi, taux décimal, désactivation', () => {
   assert.equal(t.tva, 0);
 });
 
+test('titre de section : jamais de montant, même s’il garde une quantité et un prix', () => {
+  const t = Calc.calculerTotaux({
+    lignes: [
+      { type: 'titre', designation: 'LOT 1 : ÉTANCHÉITÉ', quantite: 5, prixUnitaire: 1000 },
+      { type: 'article', quantite: '2', prixUnitaire: '1 000' }
+    ]
+  });
+  assert.deepEqual(t.montants, [0, 2000]);
+  assert.equal(t.ht, 2000);
+});
+
 test('remise en % : MONTANT TOTAL REMISÉ, TVA sur le montant remisé', () => {
   const doc = {
     lignes: [{ quantite: '1', prixUnitaire: '985 000' }],

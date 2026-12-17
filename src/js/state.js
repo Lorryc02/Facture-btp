@@ -5,8 +5,12 @@
  * Structure d'un document (enregistré tel quel en JSON) :
  * {
  *   version, id, type: 'facture' | 'devis', numero, ville, date: 'AAAA-MM-JJ',
- *   destinataire, objet,
- *   lignes: [{ designation, unite, quantite: nombre|null, prixUnitaire: entier|null }],
+ *   destinataire, objet, introduction, remarque,   (textes libres, imprimés s'ils sont remplis)
+ *   lignes: [{ type: 'article' | 'titre', designation, unite, quantite: nombre|null,
+ *              prixUnitaire: entier|null, extra: { c1: texte… } }],
+ *   colonnes: [{ id: 'c1', titre, largeur }],   (colonnes ajoutées après la désignation, 3 au plus)
+ *   masquer: { num, unite },                     (colonnes N° et UNITE masquables)
+ *   libelles: { cle: texte },                    (textes imprimés modifiés ; voir LIBELLES)
  *   tva: { active, taux },
  *   remise: { active, taux },               (remise en % sur le montant total, avant TVA)
  *   acomptes: [{ libelle, mode: 'pourcent' | 'montant', pourcent, montant, deduit }],
@@ -31,9 +35,86 @@
 
   const VERSION = 1;
 
-  /** Ligne vide (unité, quantité et prix à saisir). */
-  function nouvelleLigne() {
-    return { designation: '', unite: '', quantite: null, prixUnitaire: null };
+  /**
+   * Textes imprimés du document, tous modifiables (clic sur la page ou « Personnaliser »).
+   * Un document ne garde que les textes qu'on a changés (doc.libelles).
+   */
+  const LIBELLES = Object.freeze({
+    numeroFacture: 'FACTURE N°:',
+    numeroDevis: 'DEVIS N°:',
+    objet: 'OBJET:',
+    colNum: 'N°',
+    colDesignation: 'DESIGNATIONS DES OUVRAGES',
+    colUnite: 'UNITE',
+    colQuantite: 'QUANTITE',
+    colPu: 'PRIX UNITAIRE',
+    colMontant: 'MONTANT',
+    totalHt: 'MONTANT TOTAL',
+    totalRemise: 'MONTANT TOTAL REMISÉ',
+    tva: 'TVA',
+    ttc: 'MONTANT TOTAL TTC',
+    acompte: 'ACOMPTE N°',
+    acompteDeduit: 'DÉDUIT',
+    reste: 'RESTE À PAYER',
+    modalites: 'MODALITÉS DE PAIEMENT',
+    acompteEcheancier: 'Acompte n°',
+    deduitEcheancier: 'déduit',
+    paiementEspeces: 'PAIEMENT',
+    valeurEspeces: 'EN ESPÈCES',
+    compteBancaire: 'NUMERO DU COMPTE BANCAIRE',
+    remarque: 'REMARQUE :',
+    arreteFacture: 'Arrêtée la présente facture à la somme de:',
+    arreteDevis: 'Arrêté le présent devis à la somme de:'
+  });
+
+  /** Noms lisibles des textes (fenêtre « Personnaliser »). */
+  const NOMS_LIBELLES = Object.freeze({
+    numeroFacture: 'Titre du numéro (facture)',
+    numeroDevis: 'Titre du numéro (devis)',
+    objet: 'Titre de l’objet',
+    colNum: 'Colonne N°',
+    colDesignation: 'Colonne désignation',
+    colUnite: 'Colonne unité',
+    colQuantite: 'Colonne quantité',
+    colPu: 'Colonne prix unitaire',
+    colMontant: 'Colonne montant',
+    totalHt: 'Total',
+    totalRemise: 'Total après remise',
+    tva: 'TVA',
+    ttc: 'Total TTC',
+    acompte: 'Acompte (totaux)',
+    acompteDeduit: 'Mot après le numéro d’acompte',
+    reste: 'Reste à payer',
+    modalites: 'Titre des modalités de paiement',
+    acompteEcheancier: 'Acompte (échéancier)',
+    deduitEcheancier: 'Mention « déduit »',
+    paiementEspeces: 'Paiement en espèces (titre)',
+    valeurEspeces: 'Paiement en espèces (texte)',
+    compteBancaire: 'Compte bancaire (titre)',
+    remarque: 'Titre de la remarque',
+    arreteFacture: 'Phrase d’arrêté (facture)',
+    arreteDevis: 'Phrase d’arrêté (devis)'
+  });
+
+  const MAX_COLONNES = 3;
+
+  /** Texte imprimé d'une clé : celui du document s'il a été modifié, sinon celui d'origine. */
+  function libelle(doc, cle) {
+    const perso = doc && doc.libelles && Object.prototype.hasOwnProperty.call(doc.libelles, cle) ? doc.libelles[cle] : undefined;
+    return typeof perso === 'string' ? perso : (LIBELLES[cle] || '');
+  }
+
+  /** Ligne vide (unité, quantité et prix à saisir) ; `titre` = titre de section sans montant. */
+  function nouvelleLigne(type) {
+    return { type: type === 'titre' ? 'titre' : 'article', designation: '', unite: '', quantite: null, prixUnitaire: null, extra: {} };
+  }
+
+  /** Nouvelle colonne ajoutée au tableau (identifiant c1, c2… libre dans le document). */
+  function nouvelleColonne(doc, titre) {
+    const pris = new Set((doc.colonnes || []).map((c) => c.id));
+    let n = 1;
+    while (pris.has('c' + n)) n++;
+    return { id: 'c' + n, titre: titre || 'NOUVELLE COLONNE', largeur: 12 };
   }
 
   /**
@@ -104,7 +185,12 @@
       date: Calc.dateIso(new Date()),
       destinataire: '',
       objet: '',
+      introduction: '',
+      remarque: '',
       lignes: [nouvelleLigne()],
+      colonnes: [],
+      masquer: { num: false, unite: false },
+      libelles: {},
       tva: { active: true, taux: 20 },
       remise: { active: false, taux: 0 },
       acomptes: [],
@@ -132,12 +218,40 @@
   /** Ligne normalisée : quantité à 2 décimales, prix unitaire entier, ou null si vide. */
   function normaliserLigne(ligne) {
     const l = objet(ligne);
+    const extra = {};
+    Object.entries(objet(l.extra)).forEach(([cle, valeur]) => {
+      if (/^c\d{1,3}$/.test(cle) && typeof valeur === 'string') extra[cle] = valeur;
+    });
     return {
+      type: l.type === 'titre' ? 'titre' : 'article',
       designation: texte(l.designation, ''),
       unite: texte(l.unite, ''),
       quantite: nombreOuNul(l.quantite, Calc.lireDecimal),
-      prixUnitaire: nombreOuNul(l.prixUnitaire, Calc.lireEntier)
+      prixUnitaire: nombreOuNul(l.prixUnitaire, Calc.lireEntier),
+      extra
     };
+  }
+
+  /** Colonnes ajoutées : identifiant cN, titre, largeur entre 5 et 30 % ; 3 au plus. */
+  function normaliserColonnes(colonnes) {
+    const vues = new Set();
+    return (Array.isArray(colonnes) ? colonnes : []).map(objet)
+      .filter((c) => /^c\d{1,3}$/.test(c.id) && !vues.has(c.id) && vues.add(c.id))
+      .slice(0, MAX_COLONNES)
+      .map((c) => ({
+        id: c.id,
+        titre: texte(c.titre, '').slice(0, 120),
+        largeur: Calc.borner(Math.round(Number(c.largeur) || 12), 5, 30)
+      }));
+  }
+
+  /** Textes modifiés : seulement les clés connues, en texte. */
+  function normaliserLibelles(libelles) {
+    const resultat = {};
+    Object.entries(objet(libelles)).forEach(([cle, valeur]) => {
+      if (Object.prototype.hasOwnProperty.call(LIBELLES, cle) && typeof valeur === 'string') resultat[cle] = valeur.slice(0, 300);
+    });
+    return resultat;
   }
 
   /** Acompte normalisé (pourcentage à 2 décimales ou montant entier). */
@@ -188,7 +302,12 @@
       date: /^\d{4}-\d{2}-\d{2}$/.test(s.date) ? s.date : defaut.date,
       destinataire: texte(s.destinataire, ''),
       objet: texte(s.objet, ''),
+      introduction: texte(s.introduction, ''),
+      remarque: texte(s.remarque, ''),
       lignes: lignes.length ? lignes : [nouvelleLigne()],
+      colonnes: normaliserColonnes(s.colonnes),
+      masquer: { num: booleen(objet(s.masquer).num, false), unite: booleen(objet(s.masquer).unite, false) },
+      libelles: normaliserLibelles(s.libelles),
       tva: {
         active: booleen(tva.active, true),
         taux: tva.taux === undefined ? 20 : Calc.borner(Calc.lireDecimal(tva.taux), 0, 100)
@@ -328,6 +447,11 @@
 
   return {
     VERSION,
+    LIBELLES,
+    NOMS_LIBELLES,
+    MAX_COLONNES,
+    libelle,
+    nouvelleColonne,
     nouvelleLigne,
     nouvelAcompte,
     echeancierType,
