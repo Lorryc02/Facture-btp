@@ -1,8 +1,10 @@
 # CLAUDE.md — DevisPro
 
 Application de bureau Windows (Electron) pour créer des **devis** et des **factures** A4
-au nom de RAZAFIMAHEFA Harry Luc (Antananarivo, Madagascar).
+au nom de RAZAFIMAHEFA Harry Luc (Antananarivo, Madagascar), entreprise d'étanchéité.
 Le rendu doit reproduire fidèlement `reference/facture-modele.jpg`.
+Modules de gestion en plus : **Salaires** (paie, avances), **Dépenses et gaz** (dépenses,
+charges, bonbonnes de gaz, chantiers), **Bilan** (tableau de bord).
 
 ## Règles permanentes
 
@@ -22,9 +24,17 @@ Le rendu doit reproduire fidèlement `reference/facture-modele.jpg`.
 - **Travail par phases** : après chaque modification, lancer `npm test` (tests unitaires)
   et, pour le rendu, `npm run selftest` puis comparer `dist/selftest/apercu.png`
   avec `reference/facture-modele.jpg`.
-- Les calculs sont **uniquement** dans `src/js/calc.js` (fonctions pures, testées).
+- Les calculs sont **uniquement** dans des fonctions pures testées : `src/js/calc.js` (documents),
+  `paie.js` (salaires, avances), `depenses.js` (dépenses, gaz, chantiers), `bilan.js` (tableau de bord).
+  Les fichiers `ui-*.js` n'affichent que des résultats calculés par ces modules.
   Tous les montants sont des entiers en Ariary ; quantités en centièmes entiers.
-- L'en-tête de l'émetteur est **constant** : le modifier uniquement dans `src/js/emetteur.js`.
+- L'en-tête d'origine de l'émetteur est dans `src/js/emetteur.js` ; l'utilisateur peut le changer
+  dans « Mon entreprise » (réglage `entreprise` de settings.json, lu par `App.entreprise()`).
+- **Tout texte imprimé du document est modifiable** : un nouveau libellé s'ajoute dans
+  `Etat.LIBELLES` (state.js) et s'affiche avec `editable(cle)` / `[data-libelle]` (app.js).
+- Interface des modules : construire le DOM avec `UI.h()` (jamais de HTML en texte) ; saisies
+  par `UI.formulaire()` ; rapports imprimés par `UI.imprimerRapport()` (html.mode-rapport).
+  Les données de gestion se modifient par `Gestion.modifier(nom, mutateur)` (enregistrement auto).
 - **Saisie** : un champ en cours de frappe ne doit JAMAIS être retiré ou recréé dans le DOM
   (sinon le curseur saute). L'autotest tape de vrais caractères (`selftest:taper`) pour le vérifier ;
   tester toute nouvelle saisie de cette façon, pas en affectant `value`.
@@ -34,8 +44,8 @@ Le rendu doit reproduire fidèlement `reference/facture-modele.jpg`.
 | Commande            | Rôle                                                                 |
 |---------------------|----------------------------------------------------------------------|
 | `npm start`         | lance l'application                                                   |
-| `npm test`          | tests unitaires (`node --test`) de `calc.js`, `numberToWords.js`, `state.js` |
-| `npm run selftest`  | ouvre le document d'exemple, exporte `dist/selftest/apercu.pdf` + `.png`, vérifie l'interface puis quitte |
+| `npm test`          | tests unitaires (`node --test`) de `calc.js`, `numberToWords.js`, `state.js`, `paie.js`, `depenses.js`, `bilan.js` |
+| `npm run selftest`  | ouvre le document d'exemple, exporte `dist/selftest/apercu.pdf` + `.png`, vérifie l'interface et les modules (rapports PDF, captures `ecran-*.png`) puis quitte |
 | `npm run build`     | `electron-builder --win dir` → `dist/win-unpacked/DevisPro.exe`       |
 | `npm run icon`      | régénère `build/icon.ico`                                             |
 | `npm run zip`       | crée `dist/DevisPro-win-unpacked.zip`                                 |
@@ -53,16 +63,28 @@ preload.js                pont contextBridge → window.devisPro
 src/
   index.html              barre d'outils + page A4 éditable + fenêtres modales
   css/document.css        rendu de la page A4 (identique écran / impression / PDF)
-  css/app.css             barre d'outils, modales, contrôles (masqués à l'impression)
-  js/emetteur.js          constantes de l'en-tête fixe et du cachet
-  js/state.js             état du document, valeurs par défaut, sérialisation JSON
+  css/app.css             barre des modules, barre d'outils, modales, contrôles (masqués à l'impression)
+  css/gestion.css         écrans Salaires, Dépenses et gaz, Bilan ; formulaire générique
+  css/rapports.css        rapports imprimés (bulletins, état des salaires, dépenses, bilan)
+  js/emetteur.js          en-tête et cachet d'origine, échéancier type
+  js/state.js             état du document, libellés modifiables, colonnes, sérialisation JSON
   js/calc.js              calculs (fonctions pures) + formats (montants, quantités, dates)
   js/numberToWords.js     nombre → lettres (français, MAJUSCULES, sans traits d'union)
   js/units.js             liste des unités proposées
+  js/paie.js              paie, avances, bulletins (fonctions pures)
+  js/depenses.js          dépenses, bonbonnes de gaz, chantiers, charges mensuelles (fonctions pures)
+  js/bilan.js             tableau de bord et alertes (fonctions pures)
   js/signature.js         dessin de la signature (canvas) + import d'image
   js/storage.js           brouillon automatique, enregistrer / ouvrir / supprimer
-  js/app.js               événements, rendu, barre d'outils, acomptes, historique, autotest
-tests/                    calc.test.js, numberToWords.test.js, state.test.js (node --test)
+  js/ui.js                briques d'interface : h(), notifier, formulaire, rapports imprimés
+  js/modules.js           navigation entre les onglets (Ctrl+1 … Ctrl+4)
+  js/gestion.js           données de gestion chargées / enregistrées automatiquement
+  js/ui-salaires.js       écran Salaires
+  js/ui-depenses.js       écran Dépenses et gaz
+  js/ui-bilan.js          écran Bilan
+  js/autotest-gestion.js  autotest des modules (mode --selftest seulement)
+  js/app.js               document : événements, rendu, barre d'outils, acomptes, historique, autotest
+tests/                    calc, numberToWords, state, paie, depenses, bilan (.test.js, node --test)
 scripts/                  make-icon.js (icône), zip.js (archive du build), outils.js (CRC-32)
 reference/facture-modele.jpg   modèle à reproduire
 docs/apercu.png           aperçu du rendu (copie de dist/selftest/apercu.png)
@@ -75,4 +97,5 @@ dist/                     sorties (build, selftest) — ignoré par git
 ## Données utilisateur
 
 `app.getPath('userData')` (Windows : `%APPDATA%\DevisPro`) :
-`documents/*.json`, `signature.png`, `settings.json`, `brouillon.json`.
+`documents/*.json`, `signature.png`, `settings.json`, `brouillon.json`,
+`gestion/salaires.json`, `gestion/depenses.json`, `gestion/copies/` (copie quotidienne, 30 gardées).

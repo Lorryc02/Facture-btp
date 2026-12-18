@@ -125,3 +125,79 @@ test('normalisation : données vides, abîmées ou partielles', () => {
   assert.equal(d.parametres.joursOuvrables, 26);
   assert.equal(Paie.normaliser(undefined).employes.length, 0);
 });
+
+test('deux mois ouverts : une même avance n’est jamais retenue deux fois', () => {
+  const d = donneesExemple();
+  d.avances.push(Paie.nouvelleAvance('e1', '2026-12-05', 100000, 'Avance'));
+  Paie.paieDuMois(d, '2026-12').saisies.e1 = { jours: 0, absences: 0, primes: 0, autresRetenues: 0, note: '' };
+  const decembre = Paie.calculerPaie(d, '2026-12').lignes.find((l) => l.employe.id === 'e1').bulletin;
+  const janvier = Paie.calculerPaie(d, '2027-01').lignes.find((l) => l.employe.id === 'e1').bulletin;
+  assert.equal(decembre.totalAvances, 100000);
+  assert.equal(janvier.totalAvances, 0, 'déjà retenue (provisoirement) en décembre');
+  assert.equal(Paie.moisOuvertAvant(d, '2027-01'), '2026-12', 'décembre doit être validé avant janvier');
+  Paie.validerPaie(d, '2026-12', '2026-12-31');
+  assert.equal(Paie.moisOuvertAvant(d, '2027-01'), null);
+  assert.equal(Paie.moisValideApres(d, '2026-11'), '2026-12', 'rouvrir novembre : rouvrir décembre d’abord');
+  assert.equal(Paie.calculerPaie(d, '2027-01').lignes.find((l) => l.employe.id === 'e1').bulletin.totalAvances, 0);
+});
+
+test('autres retenues : le net ne devient jamais négatif', () => {
+  const d = donneesExemple();
+  const b = Paie.calculerBulletin(d.employes[1], { jours: 0, autresRetenues: 30000 }, [], d.parametres, '2026-12');
+  assert.equal(b.net, 0);
+  assert.equal(b.autresRetenues, 0);
+  assert.equal(b.retenuesNonAppliquees, 30000);
+});
+
+test('embauche et départ en cours de mois : salaire au prorata des jours ouvrés (lundi-samedi)', () => {
+  const d = donneesExemple();
+  // Décembre 2026 : du 1er (mardi) au 19, 17 jours ouvrés avant une embauche le lundi 21
+  const embauche = Object.assign({}, d.employes[0], { dateEmbauche: '2026-12-21' });
+  const b = Paie.calculerBulletin(embauche, {}, [], d.parametres, '2026-12');
+  assert.equal(b.horsContrat, 17);
+  assert.equal(b.brut, 520000 - 340000);
+  // Départ le jeudi 10 : 18 jours ouvrés du 11 au 31 ; l'employé reste dans la paie de décembre seulement
+  const parti = Object.assign({}, d.employes[0], { dateDepart: '2026-12-10', actif: false });
+  assert.equal(Paie.calculerBulletin(parti, {}, [], d.parametres, '2026-12').brut, 520000 - 360000);
+  d.employes[0] = parti;
+  assert.ok(Paie.employesDuMois(d, '2026-12').some((e) => e.id === 'e1'));
+  assert.ok(!Paie.employesDuMois(d, '2027-01').some((e) => e.id === 'e1'));
+  assert.equal(Paie.joursOuvres('2026-12-01', '2026-12-31'), 27);
+});
+
+test('IRSA : minimum dès le seuil exonéré dépassé, tranches remises en ordre', () => {
+  const p = Paie.normaliserParametres({ irsa: { actif: true } });
+  assert.equal(Paie.calculerIrsa(350000, p.irsa, 0), 0);
+  assert.equal(Paie.calculerIrsa(350005, p.irsa, 0), 3000);
+  const desordre = Paie.normaliserParametres({ irsa: { actif: true, tranches: [
+    { jusqua: 500000, taux: 10 }, { jusqua: null, taux: 20 }, { jusqua: 350000, taux: 0 }, { jusqua: 400000, taux: 5 }, { jusqua: 600000, taux: 15 }
+  ] } });
+  assert.deepEqual(desordre.irsa.tranches.map((t) => t.jusqua), [350000, 400000, 500000, 600000, null]);
+  assert.equal(Paie.calculerIrsa(450000, desordre.irsa, 0), 2500 + 5000);
+});
+
+test('validation : paramètres figés, montant payé gardé, avance clôturée non déduite', () => {
+  const d = donneesExemple();
+  d.employes[0].declare = true;
+  Paie.validerPaie(d, '2026-12', '2026-12-31');
+  d.parametres.cotisations.cnapsSalarie = 2;
+  const relu = Paie.normaliser(JSON.parse(JSON.stringify(d)));
+  assert.equal(relu.paies['2026-12'].parametres.cotisations.cnapsSalarie, 1, 'taux du mois validé');
+  Paie.paieDuMois(relu, '2026-12').paiements.e1 = { paye: true, payeLe: '2027-01-02', montant: 400000 };
+  assert.equal(Paie.calculerPaie(relu, '2026-12').totaux.netPaye, 400000);
+  const avance = Paie.nouvelleAvance('e1', '2027-01-03', 50000, '');
+  avance.cloturee = true;
+  relu.avances.push(avance);
+  assert.equal(Paie.calculerPaie(relu, '2027-01').totaux.avances, 0);
+  assert.deepEqual(Paie.avancesEnCours(relu), {});
+});
+
+test('mois rouvert : un employé parti depuis (sans date de départ) reste dans la paie de ce mois', () => {
+  const d = donneesExemple();
+  Paie.validerPaie(d, '2026-11', '2026-11-30');
+  assert.equal(Paie.calculerPaie(d, '2026-11').lignes.length, 2);
+  d.employes[1].actif = false; // RABE parti, date de départ oubliée
+  Paie.rouvrirPaie(d, '2026-11');
+  assert.deepEqual(Paie.calculerPaie(d, '2026-11').lignes.map((l) => l.employe.id), ['e1', 'e2']);
+  assert.deepEqual(Paie.calculerPaie(d, '2026-12').lignes.map((l) => l.employe.id), ['e1'], 'plus présent le mois suivant');
+});

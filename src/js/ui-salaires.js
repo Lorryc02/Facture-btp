@@ -142,12 +142,13 @@
         : fmt((b.employe || e).salaireBase) + ' / mois'),
       h('td', {}, journalier
         ? h('span', { class: 'saisie-avec-unite' }, champSaisie('jours', l.saisie.jours, validee, 'Jours travaillés de ' + e.nom), ' j travaillés')
-        : h('span', { class: 'saisie-avec-unite' }, champSaisie('absences', l.saisie.absences, validee, 'Jours d’absence de ' + e.nom), ' j d’absence')),
+        : h('span', { class: 'saisie-avec-unite' }, champSaisie('absences', l.saisie.absences, validee, 'Jours d’absence de ' + e.nom), ' j d’absence'),
+        b.horsContrat ? h('small', { text: '+ ' + Calc.formaterPourcent(b.horsContrat) + ' j hors contrat (' + (e.dateEmbauche && e.dateEmbauche.slice(0, 7) === etat.periode ? 'entré le ' + dateCourte(e.dateEmbauche) : 'parti le ' + dateCourte(e.dateDepart)) + ')' }) : null),
       h('td', {}, champSaisie('primes', l.saisie.primes, validee, 'Primes de ' + e.nom)),
       h('td', {}, champSaisie('autresRetenues', l.saisie.autresRetenues, validee, 'Autres retenues de ' + e.nom)),
       cellules.brut, cellules.retenues, cellules.avances, cellules.net,
-      h('td', { class: 'centre' }, h('label', { class: 'case-paye' },
-        h('input', { type: 'checkbox', class: 'paye', checked: l.paiement.paye, 'aria-label': 'Payé : ' + e.nom }),
+      h('td', { class: 'centre' }, h('label', { class: 'case-paye', title: validee ? 'Cochez quand le salaire est remis' : 'Validez d’abord la paie du mois' },
+        h('input', { type: 'checkbox', class: 'paye', checked: l.paiement.paye, disabled: !validee && !l.paiement.paye, 'aria-label': 'Payé : ' + e.nom }),
         h('small', { class: 'date-paye', text: l.paiement.paye && l.paiement.payeLe ? dateCourte(l.paiement.payeLe) : '' }))),
       h('td', {}, h('button', { type: 'button', class: 'petit', text: 'Bulletin', title: 'Bulletin de paie en PDF',
         on: { click: () => imprimerBulletins(e.id, 'pdf') } })));
@@ -220,13 +221,22 @@
     if (!e.target.classList.contains('paye')) return;
     const id = e.target.closest('tr').dataset.id;
     const paye = e.target.checked;
-    modifier((d) => { Paie.paieDuMois(d, etat.periode).paiements[id] = { paye, payeLe: paye ? aujourdhui() : null }; });
+    // Le montant remis est gardé (la trésorerie du bilan le compte à la date du paiement)
+    const ligne = Paie.calculerPaie(donnees(), etat.periode).lignes.find((l) => l.employe.id === id);
+    const montant = paye && ligne ? ligne.bulletin.net : null;
+    modifier((d) => { Paie.paieDuMois(d, etat.periode).paiements[id] = { paye, payeLe: paye ? aujourdhui() : null, montant }; });
     const date = e.target.parentNode.querySelector('.date-paye');
     date.textContent = paye ? dateCourte(aujourdhui()) : '';
     majCalculs(Paie.calculerPaie(donnees(), etat.periode));
   }
 
   async function valider() {
+    const avant = Paie.moisOuvertAvant(donnees(), etat.periode);
+    if (avant) {
+      notifier('Validez d’abord la paie de ' + Paie.libellePeriode(avant).toLowerCase() + ' : les avances se déduisent mois après mois.', 'erreur',
+        { libelle: 'Y aller', action: () => { etat.periode = avant; etat.onglet = 'paie'; rendre(); } });
+      return;
+    }
     const paie = Paie.calculerPaie(donnees(), etat.periode);
     const ok = await confirmer('Valider la paie de ' + Paie.libellePeriode(etat.periode).toLowerCase() + ' ?',
       'Net à payer : ' + montantAr(paie.totaux.net) + '. Les bulletins sont figés et les avances déduites ('
@@ -239,6 +249,12 @@
   }
 
   async function rouvrir() {
+    const apres = Paie.moisValideApres(donnees(), etat.periode);
+    if (apres) {
+      notifier('Rouvrez d’abord la paie de ' + Paie.libellePeriode(apres).toLowerCase() + ' (validée après ce mois).', 'erreur',
+        { libelle: 'Y aller', action: () => { etat.periode = apres; etat.onglet = 'paie'; rendre(); } });
+      return;
+    }
     const ok = await confirmer('Rouvrir la paie de ' + Paie.libellePeriode(etat.periode).toLowerCase() + ' ?',
       'Les bulletins redeviennent modifiables et les déductions d’avances de ce mois sont annulées (elles seront recalculées).', 'Rouvrir');
     if (!ok) return;
@@ -280,7 +296,8 @@
     const valeurs = await formulaire({
       titre: nouveau ? 'Nouvel employé' : 'Employé : ' + (e.nom || ''),
       aide: 'Mensuel : salaire fixe, les absences sont retirées au prorata des jours ouvrables. Journalier : payé au nombre de jours travaillés.',
-      valeurs: Object.assign({}, e),
+      // Date de départ proposée : aujourd'hui (un employé parti sans date disparaîtrait de la paie du mois)
+      valeurs: Object.assign({}, e, { dateDepart: e.dateDepart || aujourdhui() }),
       champs: [
         { cle: 'nom', libelle: 'Nom et prénom', type: 'texte', demi: true },
         { cle: 'poste', libelle: 'Poste', type: 'texte', demi: true, suggestions: Paie.POSTES },
@@ -293,11 +310,14 @@
         { cle: 'declare', libelle: 'Employé déclaré (cotisations CNaPS et santé, IRSA si activé)', type: 'case' },
         { cle: 'personnesACharge', libelle: 'Personnes à charge (réduction d’IRSA)', type: 'nombre', demi: true, visible: (v) => v.declare },
         { cle: 'actif', libelle: 'Travaille encore dans l’entreprise (décochez s’il est parti)', type: 'case' },
+        { cle: 'dateDepart', libelle: 'Date de départ (payé jusqu’à ce jour)', type: 'date', demi: true, visible: (v) => !v.actif },
         { cle: 'note', libelle: 'Note', type: 'zone', lignes: 2 }
       ],
       verifier: (v) => {
         if (!v.nom.trim()) return 'Indiquez le nom de l’employé.';
         if (v.type === 'journalier' ? v.tauxJournalier <= 0 : v.salaireBase <= 0) return 'Indiquez le salaire.';
+        if (!v.actif && !v.dateDepart) return 'Indiquez la date de départ.';
+        if (!v.actif && v.dateEmbauche && v.dateDepart < v.dateEmbauche) return 'La date de départ est avant la date d’embauche.';
         return '';
       },
       autreBouton: nouveau ? null : {
@@ -320,7 +340,7 @@
       notifier('Employé supprimé.');
       return;
     }
-    const fiche = Paie.normaliserEmploye(Object.assign({}, e, valeurs, { id: e.id, nom: valeurs.nom.trim() }));
+    const fiche = Paie.normaliserEmploye(Object.assign({}, e, valeurs, { id: e.id, nom: valeurs.nom.trim(), dateDepart: valeurs.actif ? '' : valeurs.dateDepart }));
     modifier((d) => {
       const i = d.employes.findIndex((x) => x.id === e.id);
       if (i >= 0) d.employes[i] = fiche;
@@ -356,7 +376,7 @@
           h('td', { class: 'nombre', text: fmt(a.montant) }),
           h('td', { text: a.motif }),
           h('td', { class: 'nombre', text: fmt(a.deduit), title: a.deductions.map((x) => Paie.libellePeriode(x.periode) + ' : ' + fmt(x.montant)).join('\n') }),
-          h('td', { class: 'nombre fort', text: a.restant ? fmt(a.restant) : 'Soldée' }),
+          h('td', { class: 'nombre fort', text: a.cloturee ? 'Clôturée' : a.restant ? fmt(a.restant) : 'Soldée' }),
           h('td', { class: 'actions' },
             h('button', { type: 'button', class: 'petit', text: 'Modifier', on: { click: () => formulaireAvance(a) } }),
             h('button', { type: 'button', class: 'petit danger', text: '×', title: 'Supprimer', on: { click: () => supprimerAvance(a) } })))))) :
@@ -365,23 +385,27 @@
 
   async function formulaireAvance(avance, employeId) {
     const d = donnees();
-    const actifs = d.employes.filter((e) => e.actif || (avance && e.id === avance.employeId));
+    // Employés proposés : présents, + celui de la ligne demandée ou de l'avance modifiée (même parti)
+    const actifs = d.employes.filter((e) => e.actif || e.id === employeId || (avance && e.id === avance.employeId));
     if (!actifs.length) {
       notifier('Ajoutez d’abord un employé.', 'erreur');
       return;
     }
     const nouvelle = !avance;
     const deja = avance ? avance.deductions.reduce((t, x) => t + x.montant, 0) : 0;
+    // Premier mois où l'avance a été déduite : sa date ne peut pas passer après ce mois
+    const premierMois = avance && avance.deductions.length ? avance.deductions.map((x) => x.periode).sort()[0] : null;
     const valeurs = await formulaire({
       titre: nouvelle ? 'Nouvelle avance sur salaire' : 'Avance du ' + dateCourte(avance.date),
       aide: 'L’avance est déduite automatiquement de la paie du mois (et des mois suivants si elle dépasse le salaire).',
-      valeurs: avance ? { employeId: avance.employeId, date: avance.date, montant: avance.montant, motif: avance.motif }
-        : { employeId: employeId || actifs[0].id, date: aujourdhui(), montant: 0, motif: '' },
+      valeurs: avance ? { employeId: avance.employeId, date: avance.date, montant: avance.montant, motif: avance.motif, cloturee: avance.cloturee }
+        : { employeId: employeId || actifs[0].id, date: aujourdhui(), montant: 0, motif: '', cloturee: false },
       champs: [
         { cle: 'employeId', libelle: 'Employé', type: 'choix', options: actifs.map((e) => ({ valeur: e.id, texte: e.nom || '(sans nom)' })) },
         { cle: 'date', libelle: 'Date', type: 'date', demi: true },
         { cle: 'montant', libelle: 'Montant', type: 'montant', demi: true },
         { cle: 'motif', libelle: 'Motif (facultatif)', type: 'texte', placeholder: 'Ex. frais médicaux, rentrée scolaire…' },
+        { cle: 'cloturee', libelle: 'Ne plus déduire le reste (remboursé autrement, ou abandonné au départ de l’employé)', type: 'case', visible: () => !nouvelle },
         {
           cle: 'apres', libelle: 'Après cette avance', type: 'calcule',
           calcul: (v) => {
@@ -395,13 +419,17 @@
         if (!v.date) return 'Indiquez la date.';
         if (v.montant < deja) return 'Cette avance a déjà été déduite de ' + montantAr(deja) + ' : le montant ne peut pas être plus petit (rouvrez la paie concernée).';
         if (deja && v.employeId !== avance.employeId) return 'Cette avance est déjà en partie déduite : l’employé ne peut plus changer.';
+        if (premierMois && v.date > Paie.finPeriode(premierMois)) {
+          return 'Cette avance est déjà déduite de la paie de ' + Paie.libellePeriode(premierMois).toLowerCase()
+            + ' : sa date ne peut pas être après ce mois (rouvrez la paie concernée).';
+        }
         return '';
       }
     });
     if (!valeurs) return;
     modifier((dd) => {
       if (nouvelle) dd.avances.push(Paie.nouvelleAvance(valeurs.employeId, valeurs.date, valeurs.montant, valeurs.motif.trim()));
-      else Object.assign(dd.avances.find((a) => a.id === avance.id), { employeId: valeurs.employeId, date: valeurs.date, montant: valeurs.montant, motif: valeurs.motif.trim() });
+      else Object.assign(dd.avances.find((a) => a.id === avance.id), { employeId: valeurs.employeId, date: valeurs.date, montant: valeurs.montant, motif: valeurs.motif.trim(), cloturee: !!valeurs.cloturee });
     });
     rendre();
     notifier((nouvelle ? 'Avance enregistrée : ' : 'Avance modifiée : ') + montantAr(valeurs.montant) + ' pour ' + nomEmploye(valeurs.employeId) + '.', 'succes');
@@ -485,7 +513,11 @@
     if (e.type === 'journalier') ajouter('Jours travaillés', Calc.formaterPourcent(b.jours) + ' j × ' + fmt(e.tauxJournalier) + ' Ar', b.base);
     else {
       ajouter('Salaire de base', 'mensuel', b.base);
-      if (b.retenueAbsences) ajouter('Absences', Calc.formaterPourcent(b.absences) + ' j sur ' + parametres.joursOuvrables, -b.retenueAbsences);
+      if (b.retenueAbsences) {
+        const jours = (b.absences || 0) + (b.horsContrat || 0);
+        ajouter(b.horsContrat ? (b.absences ? 'Absences et jours hors contrat' : 'Jours hors contrat (entrée / départ)') : 'Absences',
+          Calc.formaterPourcent(Math.min(jours, parametres.joursOuvrables)) + ' j sur ' + parametres.joursOuvrables, -b.retenueAbsences);
+      }
     }
     if (b.primes) ajouter('Primes et heures supplémentaires', '', b.primes);
     ajouter('SALAIRE BRUT', '', b.brut, 'sous-total');
@@ -511,6 +543,7 @@
         h('tfoot', {}, h('tr', { class: 'net' }, h('td', { colSpan: 2, text: 'NET À PAYER' }), h('td', { class: 'nombre', text: fmt(b.net) })))),
       h('p', { class: 'rapport-lettres', text: 'Arrêté le présent bulletin à la somme nette de : ' + lettres + ' (Ar ' + fmt(b.net) + ')' }),
       b.avancesReportees ? h('p', { class: 'rapport-note', text: 'Avances restant à déduire sur les prochains mois : ' + montantAr(b.avancesReportees) + '.' }) : null,
+      b.retenuesNonAppliquees ? h('p', { class: 'rapport-note', text: 'Retenues non appliquées ce mois (salaire insuffisant) : ' + montantAr(b.retenuesNonAppliquees) + '.' }) : null,
       b.cnapsEmployeur || b.santeEmployeur ? h('p', { class: 'rapport-note', text: 'Charges patronales (pour information) : CNaPS ' + montantAr(b.cnapsEmployeur)
         + ', santé ' + montantAr(b.santeEmployeur) + '.' }) : null,
       h('div', { class: 'rapport-signatures' },
@@ -525,7 +558,9 @@
       notifier('Aucun bulletin pour ce mois.', 'erreur');
       return null;
     }
-    const contenu = h('div', {}, lignes.map((l) => bulletinRapport(l, etat.periode, donnees().parametres)));
+    const paieMois = donnees().paies[etat.periode];
+    const parametres = (paie.validee && paieMois && paieMois.parametres) || donnees().parametres; // taux du mois validé
+    const contenu = h('div', {}, lignes.map((l) => bulletinRapport(l, etat.periode, parametres)));
     const nom = employeId
       ? 'Bulletin-' + Calc.nomFichierPdf('facture', lignes[0].employe.nom).replace(/^Facture-?/, '').replace(/\.pdf$/, '') + '-' + etat.periode + '.pdf'
       : 'Bulletins-de-paie-' + etat.periode + '.pdf';

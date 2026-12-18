@@ -46,6 +46,9 @@
     { id: 'telephone', nom: 'Téléphone et internet' },
     { id: 'vehicule', nom: 'Entretien véhicule' },
     { id: 'impots', nom: 'Impôts et taxes' },
+    // Versement des cotisations CNaPS / santé et de l'IRSA : sortie d'argent, mais pas une charge de plus
+    // (déjà comptées dans les salaires bruts et les charges patronales du bilan)
+    { id: 'cotisations', nom: 'Cotisations sociales et IRSA versées' },
     { id: 'banque', nom: 'Frais bancaires' },
     { id: 'divers', nom: 'Divers' }
   ].map(Object.freeze));
@@ -65,6 +68,7 @@
   ]);
 
   const JOURS_MOYENNE = 30; // période pour la consommation moyenne et l'autonomie
+  const JOURS_MINIMUM = 7; // durée minimale de mesure du rythme de consommation
 
   const objet = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
   const texte = (v, longueur) => (typeof v === 'string' ? v : (typeof v === 'number' ? String(v) : '')).slice(0, longueur || 300);
@@ -81,7 +85,8 @@
   /** Montant d'une dépense : quantité × prix unitaire s'ils sont donnés, sinon le montant saisi. */
   function montantDepense(d) {
     if (d.quantite !== null && d.quantite !== undefined && d.prixUnitaire !== null && d.prixUnitaire !== undefined
-      && String(d.quantite) !== '' && String(d.prixUnitaire) !== '' && Calc.lireEntier(d.prixUnitaire) > 0) {
+      && String(d.quantite) !== '' && String(d.prixUnitaire) !== '' && Calc.lireEntier(d.prixUnitaire) > 0
+      && Calc.lireDecimal(d.quantite) !== 0) {
       return Calc.montantLigne(d.quantite, d.prixUnitaire);
     }
     return Math.max(0, Calc.lireEntier(d.montant));
@@ -129,7 +134,8 @@
   function normaliser(source) {
     const s = objet(source);
     const gaz = objet(s.gaz);
-    const types = Array.isArray(gaz.types) && gaz.types.length
+    // Liste vide gardée vide (l'utilisateur a pu supprimer tous les types) ; défauts seulement au premier lancement
+    const types = Array.isArray(gaz.types)
       ? gaz.types.map(objet).filter((t) => idOk(t.id)).map((t) => ({
         id: t.id, nom: texte(t.nom, 80) || 'Bonbonne', prix: Math.max(0, Calc.lireEntier(t.prix)), seuil: Math.max(0, Calc.lireDecimal(t.seuil))
       }))
@@ -161,7 +167,8 @@
         categorie: CATEGORIES.some((c) => c.id === r.categorie) ? r.categorie : 'divers',
         montant: Math.max(0, Calc.lireEntier(r.montant)),
         jour: Calc.borner(Calc.lireEntier(r.jour) || 1, 1, 28),
-        actif: r.actif !== false
+        actif: r.actif !== false,
+        depuis: typeof r.depuis === 'string' && /^\d{4}-\d{2}$/.test(r.depuis) ? r.depuis : '' // premier mois concerné
       })),
       generees
     };
@@ -197,26 +204,88 @@
 
   // ---------------------------------------------------------------- Gaz
 
-  /** Coût moyen d'achat (CMP) d'un type de bonbonne : total payé ÷ nombre acheté (sinon prix du type). */
-  function coutMoyen(donnees, typeId) {
-    const achats = donnees.depenses.filter((d) => d.gaz && d.gaz.typeId === typeId && d.gaz.nombre > 0);
-    const nombre = achats.reduce((t, d) => t + d.gaz.nombre, 0);
-    const montant = achats.reduce((t, d) => t + d.montant, 0);
-    if (nombre > 0) return Math.round(montant / nombre);
+  const arrondi2 = (n) => Math.round(n * 100) / 100;
+
+  /**
+   * Valorisation d'un type de bonbonne au COÛT MOYEN PONDÉRÉ (CMP) perpétuel, mouvement après mouvement,
+   * dans l'ordre des dates (le même jour : achats, puis inventaires, puis sorties).
+   * Chaque sortie est valorisée au coût moyen du moment : un achat plus tardif ne la change pas.
+   * La valeur du stock suit exactement ce qui a été payé (pas de dérive d'arrondi).
+   * @returns {{ couts: Map<string, number>, etats: Array<{date, stock, valeur, cmp}> }}
+   *   couts : coût de chaque sortie (id du mouvement) ; etats : situation après chaque mouvement.
+   */
+  function valorisationGaz(donnees, typeId) {
+    const type = donnees.gaz.types.find((t) => t.id === typeId);
+    const evenements = donnees.depenses.filter((d) => d.gaz && d.gaz.typeId === typeId && d.gaz.nombre > 0)
+      .map((d) => ({ date: d.date, ordre: 0, nombre: d.gaz.nombre, montant: d.montant, id: d.id }))
+      .concat(donnees.gaz.mouvements.filter((m) => m.typeId === typeId)
+        .map((m) => ({ date: m.date, ordre: m.sorte === 'ajustement' ? 1 : 2, nombre: m.nombre, id: m.id, sorte: m.sorte })))
+      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.ordre - b.ordre));
+    let stock = 0;
+    let valeur = 0;
+    let cmp = type ? type.prix : 0;
+    const couts = new Map();
+    const etats = [];
+    // Sortie de n bonbonnes (sortie chantier ou perte) : valeur retirée au coût moyen
+    const sortir = (n) => {
+      let cout = 0;
+      if (stock > 0) {
+        const pris = Math.min(n, stock);
+        const part = pris === stock ? valeur : Math.round(valeur * pris / stock);
+        cout += part;
+        valeur -= part;
+        n = arrondi2(n - pris);
+      }
+      if (n > 0) cout += Math.round(n * cmp); // au-delà du stock (achat non saisi) : au dernier coût connu
+      return cout;
+    };
+    evenements.forEach((e) => {
+      if (e.ordre === 0) {
+        const prix = e.montant / e.nombre;
+        if (stock <= 0) {
+          stock = arrondi2(stock + e.nombre);
+          valeur = Math.round(Math.max(0, stock) * prix);
+          cmp = prix;
+        } else {
+          stock = arrondi2(stock + e.nombre);
+          valeur += e.montant;
+          cmp = valeur / stock;
+        }
+      } else if (e.ordre === 2) {
+        couts.set(e.id, sortir(e.nombre));
+        stock = arrondi2(stock - e.nombre);
+      } else if (e.nombre >= 0) {
+        if (stock > 0) valeur += Math.round(e.nombre * cmp);
+        else valeur = Math.round(Math.max(0, stock + e.nombre) * cmp);
+        stock = arrondi2(stock + e.nombre);
+      } else {
+        sortir(-e.nombre);
+        stock = arrondi2(stock + e.nombre);
+      }
+      if (stock <= 0) valeur = 0;
+      etats.push({ date: e.date, stock, valeur, cmp });
+    });
+    return { couts, etats };
+  }
+
+  /** Coût moyen d'un type de bonbonne à une date (toutes dates si `date` est omise ; sinon prix du type). */
+  function coutMoyen(donnees, typeId, date) {
+    const etats = valorisationGaz(donnees, typeId).etats.filter((e) => !date || e.date <= date);
+    if (etats.length) return Math.round(etats[etats.length - 1].cmp);
     const type = donnees.gaz.types.find((t) => t.id === typeId);
     return type ? type.prix : 0;
   }
 
-  const arrondi2 = (n) => Math.round(n * 100) / 100;
-
   /**
    * État du stock de chaque type de bonbonne à une date (incluse) :
-   * achetées, consommées, ajustements, stock, coût moyen, consommation des 30 derniers jours,
-   * autonomie estimée en jours et alerte « stock bas » (stock ≤ seuil).
+   * achetées, consommées, ajustements, stock, coût moyen, valeur du stock, consommation des 30 derniers
+   * jours, autonomie estimée en jours (rythme mesuré sur les jours réellement écoulés, de 7 à 30)
+   * et alerte « stock bas » (stock ≤ seuil).
    */
   function stockGaz(donnees, date) {
     const jour = date || Calc.dateIso(new Date());
-    const debutMoyenne = Calc.dateIso(new Date(new Date(jour + 'T12:00:00').getTime() - (JOURS_MOYENNE - 1) * 86400000));
+    const temps = (iso) => Date.parse(iso + 'T12:00:00Z');
+    const debutMoyenne = new Date(temps(jour) - (JOURS_MOYENNE - 1) * 86400000).toISOString().slice(0, 10);
     return donnees.gaz.types.map((type) => {
       const achats = donnees.depenses.filter((d) => d.gaz && d.gaz.typeId === type.id && d.date <= jour);
       const mouvements = donnees.gaz.mouvements.filter((m) => m.typeId === type.id && m.date <= jour);
@@ -226,15 +295,22 @@
       const stock = arrondi2(achetees - consommees + ajustement);
       const recentes = arrondi2(mouvements.filter((m) => m.sorte === 'consommation' && m.date >= debutMoyenne)
         .reduce((t, m) => t + m.nombre, 0));
-      const parJour = recentes / JOURS_MOYENNE;
+      // Rythme : sur les jours écoulés depuis le premier mouvement de ce type (au moins 7 jours pour
+      // lisser les débuts, au plus 30)
+      const premier = achats.map((d) => d.date).concat(mouvements.map((m) => m.date)).sort()[0];
+      const jours = premier ? Calc.borner(Math.round((temps(jour) - temps(premier)) / 86400000) + 1, JOURS_MINIMUM, JOURS_MOYENNE) : JOURS_MOYENNE;
+      const parJour = recentes / jours;
+      const etats = valorisationGaz(donnees, type.id).etats.filter((e) => e.date <= jour);
+      const dernier = etats[etats.length - 1];
       return {
         type,
         achetees,
         consommees,
         ajustement,
         stock,
-        coutMoyen: coutMoyen(donnees, type.id),
-        valeurStock: Math.round(Math.max(0, stock) * coutMoyen(donnees, type.id)),
+        negatif: stock < 0,
+        coutMoyen: dernier ? Math.round(dernier.cmp) : type.prix,
+        valeurStock: dernier && stock > 0 ? dernier.valeur : 0,
         consommation30j: recentes,
         autonomieJours: parJour > 0 ? Math.floor(Math.max(0, stock) / parJour) : null,
         alerte: stock <= type.seuil
@@ -242,13 +318,16 @@
     });
   }
 
-  /** Bonbonnes consommées entre deux dates, par type : nombre et coût (au coût moyen). */
+  /** Bonbonnes consommées entre deux dates, par type : nombre et coût (au coût moyen du jour de chaque sortie). */
   function consommationGaz(donnees, debut, fin) {
     return donnees.gaz.types.map((type) => {
-      const nombre = arrondi2(donnees.gaz.mouvements
-        .filter((m) => m.typeId === type.id && m.sorte === 'consommation' && dansPeriode(m.date, debut, fin))
-        .reduce((t, m) => t + m.nombre, 0));
-      return { type, nombre, cout: Math.round(nombre * coutMoyen(donnees, type.id)) };
+      const { couts } = valorisationGaz(donnees, type.id);
+      const sorties = donnees.gaz.mouvements.filter((m) => m.typeId === type.id && m.sorte === 'consommation' && dansPeriode(m.date, debut, fin));
+      return {
+        type,
+        nombre: arrondi2(sorties.reduce((t, m) => t + m.nombre, 0)),
+        cout: sorties.reduce((t, m) => t + (couts.get(m.id) || 0), 0)
+      };
     });
   }
 
@@ -273,11 +352,13 @@
       f.depenses += d.montant;
       f.nombreDepenses += 1;
     });
+    const couts = new Map();
+    donnees.gaz.types.forEach((t) => valorisationGaz(donnees, t.id).couts.forEach((c, id) => couts.set(id, c)));
     donnees.gaz.mouvements.forEach((m) => {
       if (m.sorte !== 'consommation' || !cleChantier(m.chantier) || !dansPeriode(m.date, debut, fin)) return;
       const f = fiche(m.chantier);
       f.bonbonnes = arrondi2(f.bonbonnes + m.nombre);
-      f.coutGaz += Math.round(m.nombre * coutMoyen(donnees, m.typeId));
+      f.coutGaz += couts.get(m.id) || 0;
     });
     return Array.from(parCle.values()).map((f) => Object.assign(f, { total: f.depenses + f.coutGaz }))
       .sort((a, b) => b.total - a.total);
@@ -293,15 +374,50 @@
 
   // ---------------------------------------------------------------- Charges récurrentes
 
-  /** Charges mensuelles actives pas encore créées pour ce mois. */
+  const moisSuivant = (periode) => {
+    const [a, m] = periode.split('-').map(Number);
+    return m === 12 ? (a + 1) + '-01' : a + '-' + String(m + 1).padStart(2, '0');
+  };
+
+  /**
+   * Charges mensuelles actives pas encore créées pour ce mois : on regarde les dépenses réellement
+   * présentes (une dépense de charge supprimée peut donc être recréée), à partir du mois `depuis`.
+   */
   function chargesAGenerer(donnees, periode) {
-    const deja = new Set(donnees.generees[periode] || []);
-    return donnees.recurrentes.filter((r) => r.actif && !deja.has(r.id));
+    return donnees.recurrentes.filter((r) => r.actif && (!r.depuis || r.depuis <= periode)
+      && !donnees.depenses.some((d) => d.recurrenteId === r.id && d.date.slice(0, 7) === periode));
   }
 
-  /** Crée les dépenses du mois pour les charges mensuelles (modifie `donnees`) ; renvoie le nombre créé. */
-  function genererCharges(donnees, periode) {
-    const aCreer = chargesAGenerer(donnees, periode);
+  /**
+   * Mois (jusqu'à `jusqua` inclus, 12 mois en arrière au plus) où des charges mensuelles manquent :
+   * [{ periode, charges }]. Une charge sans mois de départ ne concerne que le mois `jusqua`.
+   */
+  function moisACreer(donnees, jusqua) {
+    const debutMax = (() => {
+      let p = jusqua;
+      for (let i = 0; i < 11; i++) {
+        const [a, m] = p.split('-').map(Number);
+        p = m === 1 ? (a - 1) + '-12' : a + '-' + String(m - 1).padStart(2, '0');
+      }
+      return p;
+    })();
+    const departs = donnees.recurrentes.filter((r) => r.actif).map((r) => (r.depuis && r.depuis < jusqua ? r.depuis : jusqua));
+    if (!departs.length) return [];
+    let p = departs.sort()[0] < debutMax ? debutMax : departs.sort()[0];
+    const liste = [];
+    for (; p <= jusqua; p = moisSuivant(p)) {
+      const charges = chargesAGenerer(donnees, p).filter((r) => r.depuis || p === jusqua);
+      if (charges.length) liste.push({ periode: p, charges });
+    }
+    return liste;
+  }
+
+  /**
+   * Crée les dépenses du mois pour les charges mensuelles (modifie `donnees`) ; renvoie le nombre créé.
+   * `ids` (facultatif) limite la création à ces charges.
+   */
+  function genererCharges(donnees, periode, ids) {
+    const aCreer = chargesAGenerer(donnees, periode).filter((r) => !ids || ids.includes(r.id));
     aCreer.forEach((r) => {
       const depense = normaliserDepense({
         date: periode + '-' + String(r.jour).padStart(2, '0'),
@@ -313,7 +429,7 @@
       });
       donnees.depenses.push(depense);
     });
-    donnees.generees[periode] = (donnees.generees[periode] || []).concat(aCreer.map((r) => r.id));
+    if (aCreer.length) donnees.generees[periode] = Array.from(new Set((donnees.generees[periode] || []).concat(aCreer.map((r) => r.id))));
     return aCreer.length;
   }
 
@@ -332,11 +448,13 @@
     totaux,
     parMois,
     coutMoyen,
+    valorisationGaz,
     stockGaz,
     consommationGaz,
     chantiers,
     nomsChantiers,
     chargesAGenerer,
+    moisACreer,
     genererCharges
   };
 });

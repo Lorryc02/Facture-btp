@@ -4,6 +4,11 @@ Application Windows hors-ligne pour créer des **devis** et des **factures** A4 
 RAZAFIMAHEFA Harry Luc. La page affichée **est** le formulaire : on écrit directement dessus,
 et le PDF ou l'impression reproduisent le modèle `reference/facture-modele.jpg`.
 
+Quatre onglets en haut de la fenêtre (Ctrl+1 à Ctrl+4) :
+**Factures et devis**, **Salaires** (paie, avances déduites toutes seules, bulletins),
+**Dépenses et gaz** (dépenses, charges, bonbonnes de gaz, coût par chantier) et
+**Bilan** (tableau de bord : chiffre d'affaires, dépenses, résultat, alertes).
+
 ![Aperçu](docs/apercu.png)
 
 ## Télécharger
@@ -46,10 +51,26 @@ Page **Releases** du dépôt GitHub → « DevisPro (dernière version) » → f
    L'échéancier et les moyens de paiement sont imprimés sous le titre **MODALITÉS DE PAIEMENT**
    (cliquez dessus pour les modifier). Un cadre orange, visible à l'écran seulement, signale un
    échéancier qui ne fait pas 100 %, un acompte plafonné ou un montant arrêté à zéro.
-6. **Enregistrer** (Ctrl+S), **Exporter PDF** (Ctrl+E, nom proposé
+6. **Tout est modifiable** (« accès total ») :
+   - **Chaque texte imprimé se change d'un clic** : « RESTE À PAYER » → « NET À PAYER »,
+     « ACOMPTE N° » → « AVANCE N° », « DÉDUIT », les titres de colonnes, « MONTANT TOTAL »,
+     « MODALITÉS DE PAIEMENT », « Arrêtée la présente facture à la somme de: »… Cliquez, tapez,
+     Entrée ou clic ailleurs pour valider. Les montants restent calculés automatiquement.
+   - **+ Colonne** (sous le tableau) : jusqu'à 3 colonnes en plus (ex. « RÉF. », « LOCAL »,
+     « DÉLAI »), titre modifiable, **×** dans son titre pour la retirer.
+   - **+ Titre** : un titre de section dans le tableau (« LOT 1 : ÉTANCHÉITÉ TERRASSE »), sans
+     montant ni numéro ; le bouton **T** à gauche d'une ligne la transforme en titre (et inversement).
+   - **Texte libre** sous l'objet et **REMARQUE** avant la phrase « Arrêtée… » : ce que vous voulez
+     (garantie, conditions, délais…). Vides, ils ne sont pas imprimés.
+   - **Personnaliser** (barre d'outils) : masquer les colonnes N° ou UNITE, régler les colonnes
+     ajoutées (titre, largeur, ordre), et la liste de **tous** les textes du document avec
+     **↺** pour revenir au texte d'origine. Ces choix sont gardés pour les documents suivants.
+   - **Mon entreprise** (en haut à droite) : l'en-tête (nom, adresse, NIF…) et le cachet,
+     repris aussi sur les bulletins de paie et les rapports. « Rétablir » remet ceux d'origine.
+7. **Enregistrer** (Ctrl+S), **Exporter PDF** (Ctrl+E, nom proposé
    `Facture-48-ERZ-FACPRO-26.pdf`), **Imprimer** (Ctrl+P), **Nouveau** (Ctrl+N : numéro suivant
    automatique, ex. `48 /ERZ/ FACPRO /26` → `49 /ERZ/ FACPRO /26`).
-7. **Historique** (Ctrl+O ou Ctrl+H) : tous les devis et factures enregistrés.
+8. **Historique** (Ctrl+O ou Ctrl+H) : tous les devis et factures enregistrés.
    - Recherche (numéro, client, objet, montant), filtres par type, année et statut, tri en
      cliquant sur les titres de colonnes.
    - Colonnes « Total TTC » et « Net à payer » (après acomptes déduits), statut : case
@@ -64,6 +85,55 @@ Page **Releases** du dépôt GitHub → « DevisPro (dernière version) » → f
 Un brouillon est gardé automatiquement toutes les 3 secondes et rouvert au lancement suivant.
 À la fermeture, DevisPro prévient s'il reste des modifications non enregistrées.
 
+## Salaires
+
+1. **+ Employé** : nom, poste, salaire **mensuel** (fixe) ou **journalier** (par jour travaillé),
+   téléphone, CIN, date d'embauche, « déclaré » (cotisations CNaPS et santé).
+2. **+ Avance** : l'employé, la date, le montant, le motif. L'avance est **déduite toute seule**
+   de la paie du mois ; si elle dépasse le salaire, le net reste à 0 et le reste est **reporté**
+   sur les mois suivants. L'onglet **Avances** montre ce qui est déjà déduit et ce qui reste.
+3. **Paie du mois** : tapez seulement les jours d'absence (mensuel) ou les jours travaillés
+   (journalier), les primes / heures sup. et les autres retenues : brut, cotisations, avances
+   déduites et **net à payer** se calculent pendant la frappe, avec les totaux. Un employé
+   embauché ou parti en cours de mois est payé au prorata (« + N j hors contrat » s'affiche).
+4. **Valider la paie du mois** : les bulletins sont figés et les déductions d'avances inscrites
+   (« Rouvrir pour modifier » si besoin). Cochez ensuite **Payé** quand le salaire est remis
+   (le montant remis est gardé). **Bulletins de paie (PDF)** : un bulletin par page,
+   avec le net en lettres et les signatures ; **État des salaires** (PDF ou impression) avec une
+   colonne d'émargement.
+5. **Paramètres de paie** : jours ouvrables, taux de cotisations, IRSA (désactivé par défaut).
+
+## Dépenses et bonbonnes de gaz
+
+- **+ Dépense** : catégorie (gaz, matériaux, carburant, transport, outillage, main-d'œuvre
+  extérieure, loyer, électricité…), libellé, **chantier**, fournisseur, quantité × prix (ou
+  montant direct), paiement (espèces, virement, chèque, **à crédit**), n° de reçu.
+  Recherche instantanée, filtre par catégorie, **Copier** une dépense, export Excel et PDF.
+- **Bonbonnes de gaz** : **+ Achat de gaz** (nombre × prix : entre en stock et compte comme
+  dépense), **− Sortie de gaz** (bonbonnes envoyées sur un chantier : leur coût, au prix moyen
+  d'achat, est compté pour ce chantier ; refusée si le stock ne suffit pas), **Inventaire**
+  (corrige le stock après comptage).
+  Pour chaque type (12,5 kg, 35 kg, ou les vôtres) : stock, coût moyen, consommation des
+  30 derniers jours, **autonomie estimée** et **alerte** quand le stock atteint le seuil.
+- **Charges mensuelles** (loyer, électricité, internet…), chacune avec son mois de départ :
+  un clic les ajoute aux dépenses du mois — et rattrape les mois oubliés —, sans jamais de doublon.
+- **Coût par chantier** : dépenses rattachées au chantier + gaz envoyé sur le chantier.
+- Période : mois, année ou tout.
+
+## Bilan (tableau de bord)
+
+Pour le mois ou l'année choisis : **chiffre d'affaires** (factures HT, après remise),
+**encaissé** (factures marquées payées), **reste à encaisser**, **dépenses**, **salaires**,
+**résultat estimé** et marge, **trésorerie** (entrées − sorties d'argent), devis.
+Graphique des 12 mois (chiffre d'affaires / charges, chiffres détaillés sous le graphique),
+« Où part l'argent », gaz consommé, chantiers les plus coûteux, **Rapport PDF**.
+L'encadré **À faire** signale tout seul : factures impayées depuis plus de 30 jours, gaz
+bientôt épuisé, paie du mois précédent non validée, avances encore à déduire, devis sans
+réponse, charges du mois à créer, dettes fournisseurs, stock de gaz négatif, IRSA à activer.
+
+**Sauvegarde** (en haut à droite) copie toutes les données (documents, salaires, dépenses,
+réglages, signature) dans le dossier choisi, par exemple une clé USB.
+
 ## Où sont mes données ?
 
 Dans `%APPDATA%\DevisPro\` (tapez ce chemin dans l'Explorateur) :
@@ -74,20 +144,23 @@ Dans `%APPDATA%\DevisPro\` (tapez ce chemin dans l'Explorateur) :
 | `signature.png`    | la signature mémorisée (PNG transparent)         |
 | `settings.json`    | réglages (dernier dossier PDF, couleur d'encre…) |
 | `brouillon.json`   | le document en cours (sauvegarde automatique)    |
+| `gestion\salaires.json` | employés, avances, paies (enregistré automatiquement) |
+| `gestion\depenses.json` | dépenses, gaz, charges mensuelles (idem)        |
+| `gestion\copies\`  | une copie de sécurité par jour des deux fichiers ci-dessus (30 jours gardés) |
 
-Pour une sauvegarde, copiez simplement ce dossier.
+Pour une sauvegarde, utilisez le bouton **Sauvegarde** ou copiez simplement ce dossier.
 
 ## Modifier l'en-tête (adresse, téléphone, NIF…)
 
-Tout l'en-tête fixe et le cachet sont dans **`src/js/emetteur.js`** (simples textes entre
-apostrophes). Après modification : `npm run build` puis `npm run zip` pour refaire l'exécutable.
+Depuis l'application : bouton **Mon entreprise**. L'en-tête et le cachet d'origine (utilisés
+tant que rien n'est changé, et par « Rétablir ») sont dans **`src/js/emetteur.js`**.
 
 ## Pour le développeur
 
 ```
 npm install          # electron + electron-builder (dépendances de développement uniquement)
 npm start            # lance l'application
-npm test             # tests unitaires (calculs, nombres en lettres)
+npm test             # tests unitaires (calculs, nombres en lettres, document, paie, dépenses, bilan)
 npm run selftest     # document d'exemple → dist/selftest/apercu.pdf + apercu.png + rapport.txt
 npm run build        # dist/win-unpacked/DevisPro.exe
 npm run zip          # dist/DevisPro-win-unpacked.zip
@@ -95,9 +168,10 @@ npm run icon         # régénère build/icon.ico
 ```
 
 Sous Linux : `xvfb-run -a npm run selftest -- --no-sandbox`.
-L'autotest vérifie aussi l'interface (126 contrôles : totaux, TVA, remise, acomptes, paiement,
-avec / sans modalités, lignes, frappe clavier réelle, enregistrement, historique, document de
-plusieurs pages). L'exécutable accepte la même option :
+L'autotest vérifie aussi l'interface (200 contrôles : totaux, TVA, remise, acomptes, paiement,
+avec / sans modalités, lignes, frappe clavier réelle, textes modifiés, colonnes et titres ajoutés,
+enregistrement, historique, document de plusieurs pages, puis les modules Salaires, Dépenses et
+gaz, Bilan avec leurs rapports PDF et des captures d'écran `dist/selftest/ecran-*.png`). L'exécutable accepte la même option :
 `DevisPro.exe --selftest --selftest-dir=C:\chemin\sortie`.
 
 Le workflow GitHub Actions `.github/workflows/build-windows.yml` refait le build sous Windows,
@@ -185,6 +259,66 @@ Pris sans pouvoir demander, à revoir si besoin :
 - **Limite connue** : une désignation si longue qu'une seule ligne du tableau dépasse une page
   entière (environ 70 lignes de texte) ne peut pas être coupée proprement : scindez-la en
   plusieurs lignes du tableau.
+- **Textes modifiables** : un texte modifié est gardé dans le document (et repris par
+  « Nouveau ») ; effacé entièrement, il reste vide (rien n'est imprimé à sa place) ; **↺** dans
+  « Personnaliser » rend le texte d'origine. Le numéro de l'acompte suit le texte (« AVANCE N° »
+  → « AVANCE N°1 »). Au plus 3 colonnes ajoutées (largeur 5 à 30 % chacune), pour que la
+  désignation garde au moins 20 % de la largeur. Une ligne-titre ne compte pas dans le total et
+  n'a pas de numéro. Longueur : 300 caractères par texte, 120 par titre de colonne (un message
+  prévient si on dépasse). Dans « Mon entreprise », des lignes d'en-tête effacées restent vides.
+- **Salaires — calculs** : mensuel = salaire de base − salaire × jours d'absence ÷ 26 (jours
+  ouvrables, modifiable) + primes ; journalier = jours × taux + primes. Un employé « déclaré »
+  paie CNaPS 1 % et santé 1 % (employeur : 13 % et 5 %, affichés pour information et comptés
+  dans le bilan) ; taux modifiables dans « Paramètres de paie ». Pas de plafond CNaPS appliqué.
+  **IRSA désactivé par défaut** : le barème proposé (0 % jusqu'à 350 000, puis 5 / 10 / 15 /
+  20 %, minimum 3 000 Ar, réduction 2 000 Ar par personne à charge) est à **vérifier** avant de
+  l'activer ; il est nul jusqu'au seuil exonéré, puis au moins le minimum. Le bilan signale
+  quand des employés déclarés dépassent ce seuil alors que l'IRSA est désactivé.
+  Embauche ou départ en cours de mois : les jours ouvrés (lundi-samedi) hors contrat sont retirés
+  comme des absences. Un employé qui n'est plus « en activité » doit avoir une date de départ
+  (aujourd'hui par défaut) ; il reste dans la paie jusqu'à ce jour, et dans tout mois où il a un
+  bulletin ou une saisie. Les « autres retenues » ne peuvent pas dépasser ce qui reste du brut
+  (le surplus non retenu est noté sur le bulletin). Montants arrondis à l'ariary.
+- **Validation de la paie** : les mois se valident dans l'ordre (un mois commencé mais non
+  validé bloque la validation du suivant) et se rouvrent dans l'ordre inverse. À la validation,
+  les paramètres de paie sont figés avec les bulletins (un changement de taux ensuite ne modifie
+  pas un mois validé). « Payé » ne se coche qu'après la validation et garde le montant remis.
+- **Avances** : déduites de la plus ancienne à la plus récente, sans jamais rendre le net
+  négatif ; le reste est reporté au mois suivant. Elles ne sont « inscrites » (onglet Avances)
+  qu'à la validation du mois ; avant, la déduction est provisoire et recalculée à chaque saisie.
+  Une avance déjà déduite ne peut ni être supprimée, ni descendre sous le montant déduit, ni
+  être datée après le premier mois où elle a été déduite. « Ne plus déduire le reste » clôt une
+  avance (remboursée autrement, ou abandonnée au départ de l'employé). Quand deux mois sont
+  ouverts en même temps, une avance n'est jamais retenue deux fois.
+- **Bilan — règles** : un mois passé dont la paie n'a jamais été saisie ni validée ne compte
+  pas de salaire (rien n'est inventé) ; le mois en cours compte toujours, « provisoire » tant
+  qu'il n'est pas validé. L'alerte « paie non validée » ne vise que le mois précédent, et
+  seulement s'il a été commencé ou si des mois plus anciens ont déjà été validés.
+  Les achats de gaz comptent dans les dépenses au moment de l'achat ; le coût d'un chantier, lui,
+  compte le gaz **envoyé** sur ce chantier (au coût moyen), pas celui acheté.
+  Une facture faite à partir d'une autre facture (facture d'acompte puis facture de solde) ne
+  compte pas deux fois dans le chiffre d'affaires, et la facture remplacée ne reste pas « à
+  encaisser ». La trésorerie compte les salaires à la date où ils sont **payés**. La catégorie
+  « Cotisations sociales et IRSA versées » n'est pas ajoutée aux charges (déjà comptées dans les
+  salaires) : elle sert à suivre les versements.
+- **Gaz** : types proposés « Bonbonne 12,5 kg » (seuil 3) et « Bonbonne 35 kg » (seuil 2), prix
+  à 0 jusqu'au premier achat (le prix d'achat est retenu comme prix habituel si la case est
+  cochée). Un type jamais acheté ni utilisé ne déclenche pas d'alerte. Les bonbonnes sont
+  valorisées au **coût moyen pondéré** recalculé à chaque achat : un achat plus récent ne change
+  pas le coût des sorties passées. Une sortie plus grande que le stock est refusée ; un stock
+  devenu négatif (achat supprimé…) est signalé, à corriger par un achat ou un inventaire.
+  L'autonomie se calcule sur le rythme des 30 derniers jours, mesuré sur les jours réellement
+  écoulés depuis le premier mouvement (au moins 7 jours, pour ne pas affoler au début).
+- **Charges mensuelles** : chaque charge a un mois de départ (le mois en cours par défaut). Le
+  bouton crée les mois manquants depuis ce mois-là (12 mois en arrière au plus) ; une dépense de
+  charge supprimée par erreur redevient « à créer ». Une charge enregistrée avant cette version,
+  sans mois de départ, ne concerne que le mois en cours.
+- **Enregistrement des salaires et dépenses** : automatique, 0,6 s après chaque modification
+  (pas de bouton « Enregistrer »), et forcé à la fermeture ; une copie par jour est gardée
+  (30 jours). Un fichier abîmé n'est jamais écrasé : il est mis de côté
+  (`salaires.illisible-<date>.json`) et la dernière copie lisible est rechargée, avec un message.
+  Si le fichier existe mais ne peut pas être lu (bloqué par un autre programme), rien n'est
+  enregistré tant que DevisPro n'a pas été relancé.
 - **Équipe de vérification** : quatre relectures indépendantes (code, interface avec vraies
   frappes, calculs et français, mise en page PDF sur ~110 PDF) ont été menées ; leurs constats
   ont tous été corrigés et sont couverts par l'autotest.

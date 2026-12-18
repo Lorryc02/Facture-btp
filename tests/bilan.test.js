@@ -44,8 +44,10 @@ test('bilan du mois : CA après remise, encaissé, à encaisser, charges, résul
   assert.equal(b.salaires.avancesVersees, 100000);
   assert.equal(b.charges, 940000);
   assert.equal(b.resultat, 260000);
-  // Trésorerie : 1 080 000 encaissés − 390 000 dépenses réglées − 0 salaire de décembre payé − 100 000 d'avance
-  assert.equal(b.tresorerie, 590000);
+  // Trésorerie : 1 080 000 encaissés − 390 000 dépenses réglées − 500 000 (salaire de novembre remis le 1er décembre)
+  // − 100 000 d'avance
+  assert.equal(b.salaires.verses, 500000);
+  assert.equal(b.tresorerie, 90000);
   assert.equal(b.chantiers[0].chantier, 'Villa');
 });
 
@@ -88,4 +90,18 @@ test('alertes : facture en retard, gaz bas, paie non validée, devis sans répon
   delete oubli.salaires.paies['2026-11'];
   Paie.validerPaie(oubli.salaires, '2026-10', '2026-10-31');
   assert.ok(Bilan.alertes(oubli).some((a) => /La paie de novembre 2026 n’est pas validée/.test(a.texte)));
+});
+
+test('factures en chaîne comptées une fois ; versements de cotisations hors charges', () => {
+  const c = contexte();
+  // Facture suivante du même chantier (tirée de f2) : pas de deuxième chiffre d'affaires, f2 n'est plus à encaisser
+  c.documents.push({ id: 'f4', type: 'facture', numero: '51', date: '2026-12-16', ht: 500000, remise: 0, total: 600000, arrete: 300000,
+    payee: false, origine: { id: 'f2', type: 'facture', numero: '49' } });
+  c.depenses.depenses.push(Depenses.normaliserDepense({ date: '2026-12-08', categorie: 'cotisations', montant: 70000 }));
+  const b = Bilan.calculer(Object.assign({}, c, { debut: '2026-01-01', fin: '2026-12-31' }));
+  assert.equal(b.ventes.ht, 900000 + 500000 + 300000, 'f4 non recomptée');
+  assert.equal(b.aEncaisser, 300000 + 288000, 'f2 remplacée par f4');
+  assert.equal(b.cotisationsVersees, 70000);
+  assert.equal(b.charges, b.depenses.total - 70000 + b.salaires.brut + b.salaires.chargesEmployeur);
+  assert.ok(!Bilan.alertes(c).some((a) => /n° 49/.test(a.texte)), 'f2 remplacée : plus d’alerte de retard');
 });

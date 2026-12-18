@@ -116,10 +116,7 @@
     egal('Paie : total net', texte($('#table-paie tfoot td.fort')), '289 231');
     verifier('Paie : carte « Net à payer »', /289 231/.test(texte($('#sal-cartes'))), texte($('#sal-cartes')));
 
-    const paye = $('input.paye', lignePaie(rakoto.id));
-    paye.click();
-    await deuxImages();
-    verifier('Paie : salaire marqué payé', Paie.paieDuMois(Gestion.salaires, periode).paiements[rakoto.id].paye === true, 'non payé');
+    verifier('Paie : « Payé » impossible avant la validation du mois', $('input.paye', lignePaie(rakoto.id)).disabled, 'case active');
 
     await api.selftest.repondre(0); // « Valider »
     $('#sal-valider').click();
@@ -130,6 +127,13 @@
     verifier('Validation : déductions d’avance inscrites', avanceRabe.deductions.length === 1 && avanceRabe.deductions[0].montant === 300000,
       JSON.stringify(avanceRabe.deductions));
     verifier('Paie validée : cases figées', $$('#table-paie input.saisie').every((c) => c.disabled), 'cases encore modifiables');
+    const paye = $('input.paye', lignePaie(rakoto.id));
+    verifier('Paie validée : « Payé » disponible', !paye.disabled, 'case désactivée');
+    paye.click();
+    await deuxImages();
+    const paiementRakoto = Paie.paieDuMois(Gestion.salaires, periode).paiements[rakoto.id];
+    verifier('Paie : salaire marqué payé (montant remis gardé)', paiementRakoto.paye === true && paiementRakoto.montant === 289231,
+      JSON.stringify(paiementRakoto));
     const suivant = Paie.calculerPaie(Gestion.salaires, Paie.decalerPeriode(periode, 1));
     const rakotoSuivant = suivant.lignes.find((l) => l.employe.id === rakoto.id);
     egal('Mois suivant : avance soldée non redéduite', rakotoSuivant.bulletin.totalAvances, 0);
@@ -158,6 +162,19 @@
     await remplir('chantier', 'Villa Ivandry');
     verifier('Sortie de gaz : stock restant annoncé', /^1 bonbonne\(s\)/.test(texte(champ('apres'))), texte(champ('apres')));
     await enregistrer();
+    // Sortie plus grande que le stock (1 restante) : refusée, avec un conseil
+    await ouvrir('#dep-sortie-gaz');
+    choisir('typeId', 'g35');
+    await remplir('nombre', '3');
+    await remplir('chantier', 'Villa Ivandry');
+    $('#formulaire-valider').click();
+    await deuxImages();
+    const erreurSortie = $('#modale-formulaire .erreur-formulaire');
+    verifier('Sortie de gaz au-delà du stock refusée', ouvert() && erreurSortie && /Stock insuffisant : 1 /.test(texte(erreurSortie)),
+      erreurSortie ? texte(erreurSortie) : 'formulaire fermé');
+    $('#modale-formulaire').close();
+    await deuxImages();
+    egal('Sortie refusée : aucun mouvement ajouté', Gestion.depenses.gaz.mouvements.length, 1);
 
     await ouvrir('#dep-nouvelle');
     choisir('categorie', 'materiaux');
@@ -191,7 +208,8 @@
     verifier('Gaz : stock de 1 bonbonne de 35 kg', /1 en stock/.test(texte(carteGaz)), texte(carteGaz));
     verifier('Gaz : alerte de stock bas', carteGaz.classList.contains('alerte'), 'pas d’alerte');
     verifier('Gaz : pas d’alerte pour un type jamais utilisé', !$('#gaz-stocks [data-type="g12"]').classList.contains('alerte'), 'alerte inutile');
-    verifier('Gaz : autonomie estimée', /autonomie ≈ 6 jours/.test(texte(carteGaz)), texte(carteGaz));
+    // 5 bonbonnes sorties aujourd'hui, rythme mesuré sur 7 jours au moins → 1 restante ≈ 1 jour
+    verifier('Gaz : autonomie estimée', /autonomie ≈ 1 jour(?!s)/.test(texte(carteGaz)), texte(carteGaz));
 
     await api.selftest.ecran('ecran-gaz');
     UIDepenses.etat.onglet = 'chantiers';
@@ -236,8 +254,8 @@
 
     // Enregistrement automatique sur le disque
     await Gestion.enregistrerTout();
-    const surDisque = await api.lireGestion('salaires');
-    const depensesDisque = await api.lireGestion('depenses');
+    const surDisque = (await api.lireGestion('salaires')).donnees;
+    const depensesDisque = (await api.lireGestion('depenses')).donnees;
     verifier('Salaires enregistrés automatiquement', surDisque && surDisque.employes && surDisque.employes.length === 2, JSON.stringify(surDisque).slice(0, 200));
     verifier('Dépenses enregistrées automatiquement', depensesDisque && depensesDisque.depenses && depensesDisque.depenses.length === 4,
       JSON.stringify(depensesDisque).slice(0, 200));

@@ -3,11 +3,13 @@
  * salaires et dépenses sur une période, et produit les chiffres clés et les alertes.
  *
  * Définitions :
- *  - chiffre d'affaires (CA) = factures de la période, montant hors taxes après remise ;
+ *  - chiffre d'affaires (CA) = factures de la période, montant hors taxes après remise ; une « facture
+ *    suivante » (tirée d'une autre facture, même chantier) n'est pas recomptée ;
  *  - encaissé = factures marquées « payées » dans la période (montant net à payer) ;
- *  - charges = dépenses + salaires bruts + charges patronales ;
+ *  - à encaisser = factures non payées, sauf celles remplacées par une facture suivante ;
+ *  - charges = dépenses (hors versements de cotisations / IRSA) + salaires bruts + charges patronales ;
  *  - résultat estimé = CA − charges ;
- *  - trésorerie = encaissé − dépenses réglées − salaires payés − avances versées.
+ *  - trésorerie = encaissé − dépenses réglées − salaires remis (à la date du paiement) − avances versées.
  * Les mois futurs ne comptent pas de salaire ; un mois non validé est « provisoire ».
  *
  * Fonctionne dans l'interface (objet global `Bilan`) et dans Node (tests).
@@ -61,8 +63,29 @@
       resultat.mois.push({ periode, validee: paie.validee, brut: paie.totaux.brut, net: paie.totaux.net, cout: paie.totaux.coutEmployeur });
     });
     resultat.avancesVersees = Paie.avancesVersees(salaires, debut, fin);
+    resultat.verses = salairesVerses(salaires, debut, fin);
     return resultat;
   }
+
+  /** Salaires remis aux employés entre deux dates (date de la case « Payé »), quel que soit le mois de paie. */
+  function salairesVerses(salaires, debut, fin) {
+    let total = 0;
+    Object.keys(salaires.paies).forEach((periode) => {
+      const paiements = Object.values(salaires.paies[periode].paiements);
+      if (!paiements.some((x) => x.paye && dansPeriode(x.payeLe, debut, fin))) return;
+      Paie.calculerPaie(salaires, periode).lignes.forEach((l) => {
+        if (l.paiement.paye && dansPeriode(l.paiement.payeLe, debut, fin)) total += Paie.montantPaye(l);
+      });
+    });
+    return total;
+  }
+
+  /** Factures dont une « facture suivante » a été tirée (elles sont remplacées par celle-ci). */
+  function facturesRemplacees(documents) {
+    return new Set(documents.filter((d) => d.type === 'facture' && d.origine && d.origine.type === 'facture').map((d) => d.origine.id));
+  }
+
+  const factureSuivante = (d) => !!(d.origine && d.origine.type === 'facture');
 
   /** Devis dont une facture a été tirée. */
   function devisFactures(documents) {
@@ -76,8 +99,9 @@
   function calculer(p) {
     const documents = p.documents || [];
     const aujourdhui = p.aujourdhui || Calc.dateIso(new Date());
-    const factures = documents.filter((d) => d.type === 'facture' && dansPeriode(d.date, p.debut, p.fin));
+    const factures = documents.filter((d) => d.type === 'facture' && !factureSuivante(d) && dansPeriode(d.date, p.debut, p.fin));
     const factures2 = new Set(factures.map((d) => d.id));
+    const remplacees = facturesRemplacees(documents);
     const ventes = {
       nombre: factures.length,
       ht: factures.reduce((t, d) => t + htApresRemise(d), 0),
@@ -86,13 +110,14 @@
     };
     const encaissees = documents.filter((d) => d.type === 'facture' && d.payee && dansPeriode(d.payeeLe, p.debut, p.fin));
     const encaisse = encaissees.reduce((t, d) => t + (d.arrete || 0), 0);
-    const nonPayees = documents.filter((d) => d.type === 'facture' && !d.payee && (d.arrete || 0) > 0 && d.date <= p.fin);
+    const nonPayees = documents.filter((d) => d.type === 'facture' && !d.payee && !remplacees.has(d.id) && (d.arrete || 0) > 0 && d.date <= p.fin);
     const facturesDevis = devisFactures(documents);
     const devis = documents.filter((d) => d.type === 'devis' && dansPeriode(d.date, p.debut, p.fin));
 
     const depenses = Depenses.totaux(p.depenses, p.debut, p.fin);
     const salaires = salairesPeriode(p.salaires, p.debut, p.fin, aujourdhui);
-    const charges = depenses.total + salaires.brut + salaires.chargesEmployeur;
+    const cotisationsVersees = (depenses.parCategorie.find((c) => c.categorie === 'cotisations') || { total: 0 }).total;
+    const charges = depenses.total - cotisationsVersees + salaires.brut + salaires.chargesEmployeur;
 
     return {
       debut: p.debut,
@@ -108,11 +133,12 @@
         enAttente: devis.filter((d) => !facturesDevis.has(d.id)).length
       },
       depenses,
+      cotisationsVersees,
       salaires,
       charges,
       resultat: ventes.ht - charges,
       marge: ventes.ht > 0 ? Math.round((ventes.ht - charges) * 1000 / ventes.ht) / 10 : null,
-      tresorerie: encaisse - (depenses.total - depenses.aPayer) - salaires.netPaye - salaires.avancesVersees,
+      tresorerie: encaisse - (depenses.total - depenses.aPayer) - salaires.verses - salaires.avancesVersees,
       gazConsomme: Depenses.consommationGaz(p.depenses, p.debut, p.fin),
       chantiers: Depenses.chantiers(p.depenses, p.debut, p.fin),
       facturesPeriode: factures2.size
@@ -127,10 +153,12 @@
       const periode = annee + '-' + String(i + 1).padStart(2, '0');
       const debut = periode + '-01';
       const fin = Paie.finPeriode(periode);
-      const ca = (p.documents || []).filter((d) => d.type === 'facture' && dansPeriode(d.date, debut, fin))
+      const ca = (p.documents || []).filter((d) => d.type === 'facture' && !factureSuivante(d) && dansPeriode(d.date, debut, fin))
         .reduce((t, d) => t + htApresRemise(d), 0);
       const salaires = debut <= aujourdhui ? salairesPeriode(p.salaires, debut, fin, aujourdhui) : { brut: 0, chargesEmployeur: 0 };
-      return { periode, ca, charges: depensesMois[i] + salaires.brut + salaires.chargesEmployeur };
+      const cotisations = p.depenses.depenses.filter((d) => d.categorie === 'cotisations' && d.date.slice(0, 7) === periode)
+        .reduce((t, d) => t + d.montant, 0);
+      return { periode, ca, charges: depensesMois[i] - cotisations + salaires.brut + salaires.chargesEmployeur };
     });
   }
 
@@ -146,7 +174,8 @@
     const ajouter = (niveau, module, texteAlerte) => liste.push({ niveau, module, texte: texteAlerte });
     const montant = (n) => Calc.formaterMontant(n) + '\u00A0Ar';
 
-    const enRetard = documents.filter((d) => d.type === 'facture' && !d.payee && (d.arrete || 0) > 0
+    const remplacees = facturesRemplacees(documents);
+    const enRetard = documents.filter((d) => d.type === 'facture' && !d.payee && !remplacees.has(d.id) && (d.arrete || 0) > 0
       && joursEntre(d.date, aujourdhui) > RETARD_JOURS);
     if (enRetard.length) {
       ajouter('important', 'documents', enRetard.length + ' facture(s) impayée(s) depuis plus de ' + RETARD_JOURS + ' jours : '
@@ -156,7 +185,10 @@
 
     // Seulement les types de bonbonnes réellement utilisés (déjà achetés ou consommés)
     Depenses.stockGaz(p.depenses, aujourdhui).filter((s) => s.achetees > 0 || s.consommees > 0).forEach((s) => {
-      if (s.alerte) {
+      if (s.negatif) {
+        ajouter('important', 'depenses', s.type.nom + ' : stock négatif (' + Calc.formaterPourcent(s.stock)
+          + ') : un achat n’a pas été saisi, ou faites un inventaire.');
+      } else if (s.alerte) {
         ajouter('important', 'depenses', s.type.nom + ' : plus que ' + Calc.formaterPourcent(Math.max(0, s.stock)) + ' en stock (seuil '
           + Calc.formaterPourcent(s.type.seuil) + '). Pensez à racheter du gaz.');
       } else if (s.autonomieJours !== null && s.autonomieJours < 7) {
@@ -182,12 +214,26 @@
       ajouter('info', 'documents', devisAnciens.length + ' devis sans facture depuis plus de ' + RETARD_JOURS + ' jours : relancez les clients.');
     }
 
-    const aCreer = Depenses.chargesAGenerer(p.depenses, Paie.periodeDe(aujourdhui));
-    if (aCreer.length) {
-      ajouter('info', 'depenses', aCreer.length + ' charge(s) mensuelle(s) à créer pour ce mois (bouton « Créer les charges du mois »).');
+    const manquantes = Depenses.moisACreer(p.depenses, Paie.periodeDe(aujourdhui));
+    if (manquantes.length) {
+      const nombre = manquantes.reduce((t, m) => t + m.charges.length, 0);
+      ajouter('info', 'depenses', nombre + ' charge(s) mensuelle(s) à créer'
+        + (manquantes.length > 1 ? ' sur ' + manquantes.length + ' mois' : ' pour ' + Paie.libellePeriode(manquantes[0].periode).toLowerCase())
+        + ' (onglet « Charges mensuelles »).');
     }
     const aPayer = Depenses.totaux(p.depenses).aPayer;
     if (aPayer > 0) ajouter('info', 'depenses', 'Dépenses à crédit encore à payer aux fournisseurs : ' + montant(aPayer) + '.');
+
+    // IRSA désactivé alors que des employés déclarés dépassent le seuil exonéré
+    const premiere = p.salaires.parametres.irsa.tranches[0];
+    const seuil = premiere && premiere.taux === 0 && premiere.jusqua !== null ? premiere.jusqua : 0;
+    if (!p.salaires.parametres.irsa.actif) {
+      const concernes = p.salaires.employes.filter((e) => e.actif && e.declare && e.type === 'mensuel' && e.salaireBase > seuil);
+      if (concernes.length) {
+        ajouter('info', 'salaires', 'IRSA non calculé alors que ' + concernes.length + ' employé(s) déclaré(s) gagnent plus de ' + montant(seuil)
+          + ' : vérifiez le barème puis activez-le dans « Paramètres de paie ».');
+      }
+    }
     return liste;
   }
 

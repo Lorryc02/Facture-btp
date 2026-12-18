@@ -97,6 +97,8 @@
   });
 
   const MAX_COLONNES = 3;
+  const MAX_TITRE_COLONNE = 120; // caractères gardés pour un titre de colonne
+  const MAX_LIBELLE = 300; // caractères gardés pour un texte imprimé modifié
 
   /** Texte imprimé d'une clé : celui du document s'il a été modifié, sinon celui d'origine. */
   function libelle(doc, cle) {
@@ -240,7 +242,7 @@
       .slice(0, MAX_COLONNES)
       .map((c) => ({
         id: c.id,
-        titre: texte(c.titre, '').slice(0, 120),
+        titre: texte(c.titre, '').slice(0, MAX_TITRE_COLONNE),
         largeur: Calc.borner(Math.round(Number(c.largeur) || 12), 5, 30)
       }));
   }
@@ -249,7 +251,7 @@
   function normaliserLibelles(libelles) {
     const resultat = {};
     Object.entries(objet(libelles)).forEach(([cle, valeur]) => {
-      if (Object.prototype.hasOwnProperty.call(LIBELLES, cle) && typeof valeur === 'string') resultat[cle] = valeur.slice(0, 300);
+      if (Object.prototype.hasOwnProperty.call(LIBELLES, cle) && typeof valeur === 'string') resultat[cle] = valeur.slice(0, MAX_LIBELLE);
     });
     return resultat;
   }
@@ -450,6 +452,8 @@
     LIBELLES,
     NOMS_LIBELLES,
     MAX_COLONNES,
+    MAX_TITRE_COLONNE,
+    MAX_LIBELLE,
     libelle,
     nouvelleColonne,
     nouvelleLigne,

@@ -61,7 +61,8 @@ const COPIES_GARDEES = 30; // copies de sécurité quotidiennes gardées par fic
 /** Écrit un fichier de façon atomique (fichier temporaire puis renommage). */
 async function ecrireAtomique(chemin, contenu) {
   await fsp.mkdir(path.dirname(chemin), { recursive: true });
-  const temporaire = chemin + '.tmp';
+  // Nom temporaire unique : deux écritures simultanées du même fichier ne se mélangent pas
+  const temporaire = chemin + '.' + crypto.randomBytes(4).toString('hex') + '.tmp';
   await fsp.writeFile(temporaire, contenu);
   try {
     await fsp.rename(temporaire, chemin);
@@ -194,10 +195,50 @@ function verifierNomGestion(nom) {
   return nom;
 }
 
-ipcMain.handle('gestion:lire', (_e, nom) => lireJson(path.join(dossierGestion(), verifierNomGestion(nom) + '.json'), {}));
+/**
+ * Lit salaires.json / depenses.json : { donnees, restaure, misDeCote }.
+ * Fichier absent → données vides (premier lancement). Fichier abîmé → il est mis de côté
+ * (`*.illisible-<date>.json`, jamais écrasé) et la copie de sécurité la plus récente lisible est rechargée.
+ * Fichier présent mais impossible à lire (verrouillé…) → erreur : l'interface n'enregistre alors rien.
+ */
+ipcMain.handle('gestion:lire', async (_e, nom) => {
+  const chemin = path.join(dossierGestion(), verifierNomGestion(nom) + '.json');
+  let texte;
+  try {
+    texte = await fsp.readFile(chemin, 'utf8');
+  } catch (erreur) {
+    if (erreur.code === 'ENOENT') return { donnees: {}, restaure: null, misDeCote: null };
+    throw new Error('Fichier ' + nom + '.json impossible à lire (' + erreur.code + ')');
+  }
+  try {
+    return { donnees: JSON.parse(texte), restaure: null, misDeCote: null };
+  } catch {
+    // On continue : fichier abîmé
+  }
+  const horodatage = new Date().toISOString().slice(0, 19).replace('T', '-').replace(/:/g, 'h');
+  const misDeCote = path.join(dossierGestion(), nom + '.illisible-' + horodatage + '.json');
+  try {
+    await fsp.rename(chemin, misDeCote);
+  } catch {
+    await fsp.copyFile(chemin, misDeCote);
+  }
+  const dossierCopies = path.join(dossierGestion(), 'copies');
+  const copies = (await fsp.readdir(dossierCopies).catch(() => []))
+    .filter((f) => f.startsWith(nom + '-') && f.endsWith('.json')).sort().reverse();
+  for (const f of copies) {
+    try {
+      const donnees = JSON.parse(await fsp.readFile(path.join(dossierCopies, f), 'utf8'));
+      return { donnees, restaure: f.slice(nom.length + 1, -5), misDeCote };
+    } catch {
+      // copie abîmée elle aussi : on essaie la précédente
+    }
+  }
+  return { donnees: {}, restaure: null, misDeCote };
+});
 
 ipcMain.handle('gestion:ecrire', async (_e, nom, donnees) => {
   const chemin = path.join(dossierGestion(), verifierNomGestion(nom) + '.json');
+  if (!donnees || typeof donnees !== 'object' || Array.isArray(donnees)) throw new Error('Données invalides');
   const contenu = JSON.stringify(donnees, null, 1);
   if (contenu.length > 50 * 1024 * 1024) throw new Error('Données trop volumineuses');
   await ecrireAtomique(chemin, contenu);

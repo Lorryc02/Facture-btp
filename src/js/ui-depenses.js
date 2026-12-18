@@ -48,7 +48,7 @@
       on: { click: () => { etat.onglet = cle; rendre(); } }
     });
     const alertesGaz = Depenses.stockGaz(donnees(), aujourdhui()).filter((s) => s.alerte && (s.achetees > 0 || s.consommees > 0)).length;
-    const aCreer = Depenses.chargesAGenerer(donnees(), Paie.periodeDe(aujourdhui())).length;
+    const aCreer = chargesManquantes().nombre;
     const contenus = { depenses: vueDepenses, gaz: vueGaz, charges: vueCharges, chantiers: vueChantiers };
     vue.replaceChildren(
       h('div', { class: 'entete-module' },
@@ -225,8 +225,9 @@
         return h('div', { class: 'carte carte-gaz' + (s.alerte && utilise ? ' alerte' : ''), dataset: { type: s.type.id } },
           h('div', { class: 'titre-carte', text: s.type.nom }),
           h('div', { class: 'valeur-carte', text: Calc.formaterPourcent(s.stock) + ' en stock' }),
-          h('div', { class: 'detail-carte', text: s.alerte && utilise ? '⚠ Stock bas (seuil ' + Calc.formaterPourcent(s.type.seuil) + ') : pensez à racheter'
-            : 'Seuil d’alerte : ' + Calc.formaterPourcent(s.type.seuil) }),
+          h('div', { class: 'detail-carte', text: s.negatif ? '⚠ Stock négatif : un achat n’a pas été enregistré (ou faites un inventaire)'
+            : s.alerte && utilise ? '⚠ Stock bas (seuil ' + Calc.formaterPourcent(s.type.seuil) + ') : pensez à racheter'
+              : 'Seuil d’alerte : ' + Calc.formaterPourcent(s.type.seuil) }),
           h('div', { class: 'detail-carte', text: 'Coût moyen : ' + montantAr(s.coutMoyen) + ' · valeur du stock : ' + montantAr(s.valeurStock) }),
           h('div', { class: 'detail-carte', text: 'Consommé sur 30 jours : ' + Calc.formaterPourcent(s.consommation30j)
             + (s.autonomieJours !== null ? ' · autonomie ≈ ' + pluriel(s.autonomieJours, 'jour', 'jours') : '') }),
@@ -259,13 +260,17 @@
     const x = depense || modele || null;
     const type = d.gaz.types.find((t) => t.id === (x && x.gaz ? x.gaz.typeId : typeId)) || d.gaz.types[0];
     if (!type) return formulaireTypeGaz();
+    // Prix d'un achat existant : son prix unitaire, sinon son montant / nombre (achat saisi par « + Dépense »)
+    const nombreInitial = x && x.gaz ? x.gaz.nombre : 0;
+    const prixInitial = x && x.prixUnitaire ? x.prixUnitaire
+      : x && x.gaz && x.gaz.nombre > 0 && x.montant > 0 ? Math.round(x.montant / x.gaz.nombre)
+        : (type.prix || Depenses.coutMoyen(d, type.id));
     const valeurs = await formulaire({
       titre: depense ? 'Achat de gaz du ' + dateCourte(depense.date) : 'Achat de bonbonnes de gaz',
       aide: 'Les bonbonnes achetées entrent en stock ; l’achat est aussi compté dans les dépenses (catégorie Gaz).',
       valeurs: {
-        date: x ? x.date : aujourdhui(), typeId: type.id, nombre: x && x.gaz ? x.gaz.nombre : 0,
-        prix: x && x.prixUnitaire ? x.prixUnitaire : (type.prix || Depenses.coutMoyen(d, type.id)),
-        fournisseur: x ? x.fournisseur : '', mode: x ? x.mode : 'especes', justificatif: x ? x.justificatif : '', memoriser: true
+        date: x ? x.date : aujourdhui(), typeId: type.id, nombre: nombreInitial, prix: prixInitial,
+        fournisseur: x ? x.fournisseur : '', mode: x ? x.mode : 'especes', justificatif: x ? x.justificatif : '', memoriser: !depense
       },
       champs: [
         { cle: 'date', libelle: 'Date', type: 'date', demi: true },
@@ -282,12 +287,18 @@
     });
     if (!valeurs) return;
     const nomType = (d.gaz.types.find((t) => t.id === valeurs.typeId) || type).nom;
-    const fiche = Depenses.normaliserDepense({
+    // Libellé, note… d'un achat existant gardés ; libellé automatique seulement s'il l'était déjà
+    const libelleAuto = !x || !x.libelle || /^Achat /.test(x.libelle);
+    // Nombre et prix inchangés : le montant d'origine est gardé tel quel (pas d'écart d'arrondi)
+    const inchange = x && x.gaz && valeurs.nombre === nombreInitial && valeurs.prix === prixInitial;
+    const fiche = Depenses.normaliserDepense(Object.assign({}, x || {}, {
       id: depense ? depense.id : (modele ? modele.id : Depenses.nouvelId('d')),
-      date: valeurs.date, categorie: 'gaz', libelle: 'Achat ' + nomType, fournisseur: valeurs.fournisseur.trim(),
-      quantite: valeurs.nombre, prixUnitaire: valeurs.prix, mode: valeurs.mode, justificatif: valeurs.justificatif.trim(),
+      date: valeurs.date, categorie: 'gaz', libelle: libelleAuto ? 'Achat ' + nomType : x.libelle, fournisseur: valeurs.fournisseur.trim(),
+      quantite: inchange ? x.quantite : valeurs.nombre, prixUnitaire: inchange ? x.prixUnitaire : valeurs.prix,
+      montant: inchange ? x.montant : 0, chantier: '',
+      mode: valeurs.mode, justificatif: valeurs.justificatif.trim(),
       gaz: { typeId: valeurs.typeId, nombre: valeurs.nombre }
-    });
+    }));
     modifier((dd) => {
       if (valeurs.memoriser) {
         const t = dd.gaz.types.find((y) => y.id === valeurs.typeId);
@@ -305,7 +316,15 @@
     const d = donnees();
     const type = d.gaz.types.find((t) => t.id === typeId) || d.gaz.types[0];
     if (!type) return formulaireTypeGaz();
-    const stock = (id) => (Depenses.stockGaz(d, aujourdhui()).find((s) => s.type.id === id) || { stock: 0 }).stock;
+    const stockAu = (id, date) => (Depenses.stockGaz(d, date).find((s) => s.type.id === id) || { stock: 0 }).stock;
+    const stock = (id) => stockAu(id, aujourdhui());
+    // Bonbonnes disponibles pour une sortie : au jour de la sortie ET aujourd'hui (une sortie passée
+    // ne doit pas rendre négatif un stock déjà consommé ensuite)
+    const disponible = (v) => {
+      const date = v.date || aujourdhui();
+      return Math.min(stockAu(v.typeId, date), stockAu(v.typeId, date > aujourdhui() ? date : aujourdhui()));
+    };
+    const nomType = (id) => (d.gaz.types.find((t) => t.id === id) || type).nom;
     const valeurs = await formulaire({
       titre: 'Sortie de gaz vers un chantier',
       aide: 'Les bonbonnes envoyées sur un chantier sortent du stock ; leur coût (au prix moyen d’achat) est compté pour ce chantier.',
@@ -320,7 +339,16 @@
           calcul: (v) => Calc.formaterPourcent(Math.round((stock(v.typeId) - v.nombre) * 100) / 100) + ' bonbonne(s) — coût pour le chantier : '
             + montantAr(Math.round(v.nombre * Depenses.coutMoyen(d, v.typeId))) }
       ],
-      verifier: (v) => (v.nombre <= 0 ? 'Indiquez le nombre de bonbonnes.' : !v.chantier.trim() ? 'Indiquez le chantier.' : '')
+      verifier: (v) => {
+        if (v.nombre <= 0) return 'Indiquez le nombre de bonbonnes.';
+        if (!v.chantier.trim()) return 'Indiquez le chantier.';
+        const dispo = Math.max(0, disponible(v));
+        if (v.nombre > dispo + 1e-9) {
+          return 'Stock insuffisant : ' + Calc.formaterPourcent(dispo) + ' ' + nomType(v.typeId) + ' en stock. '
+            + 'Enregistrez d’abord l’achat (« + Achat de gaz ») ou corrigez le stock (« Inventaire »).';
+        }
+        return '';
+      }
     });
     if (!valeurs) return;
     modifier((dd) => dd.gaz.mouvements.push(Depenses.nouveauMouvement('consommation', valeurs.typeId, valeurs.date, valeurs.nombre, valeurs.chantier.trim(), valeurs.note.trim())));
@@ -405,27 +433,37 @@
 
   // ------------------------------------------------------------------ Charges mensuelles
 
+  /** Charges manquantes jusqu'au mois en cours : { manquants: [{ periode, charges }], nombre }. */
+  function chargesManquantes() {
+    const manquants = Depenses.moisACreer(donnees(), Paie.periodeDe(aujourdhui()));
+    return { manquants, nombre: manquants.reduce((t, m) => t + m.charges.length, 0) };
+  }
+
   function vueCharges() {
     const d = donnees();
     const periode = Paie.periodeDe(aujourdhui());
-    const aCreer = Depenses.chargesAGenerer(d, periode);
-    const creees = new Set(d.generees[periode] || []);
+    const aCreer = new Set(Depenses.chargesAGenerer(d, periode).map((r) => r.id));
+    const { manquants, nombre } = chargesManquantes();
     const total = d.recurrentes.filter((r) => r.actif).reduce((t, r) => t + r.montant, 0);
+    const texteBouton = !nombre ? 'Charges du mois déjà créées'
+      : manquants.length === 1 ? 'Créer les charges de ' + Paie.libellePeriode(manquants[0].periode).toLowerCase() + ' (' + nombre + ')'
+        : 'Créer les charges manquantes (' + nombre + ' sur ' + manquants.length + ' mois)';
     return h('div', {},
       h('div', { class: 'bandeau' },
         h('span', { text: 'Charges qui reviennent chaque mois (loyer, électricité, internet, assurance…) : un clic les ajoute aux dépenses du mois, sans doublon. Total mensuel : ' + montantAr(total) + '.' }),
-        h('button', { type: 'button', id: 'dep-creer-charges', class: 'principal', disabled: !aCreer.length,
-          text: aCreer.length ? 'Créer les charges de ' + Paie.libellePeriode(periode).toLowerCase() + ' (' + aCreer.length + ')' : 'Charges du mois déjà créées',
-          on: { click: () => creerCharges(periode) } })),
+        h('button', { type: 'button', id: 'dep-creer-charges', class: 'principal', disabled: !nombre,
+          title: manquants.map((m) => Paie.libellePeriode(m.periode) + ' : ' + m.charges.map((r) => r.libelle).join(', ')).join('\n'),
+          text: texteBouton, on: { click: () => creerCharges() } })),
       h('div', { class: 'filtres-module' }, h('button', { type: 'button', id: 'dep-nouvelle-charge', text: '+ Charge mensuelle', on: { click: () => formulaireCharge() } })),
       d.recurrentes.length ? h('table', { class: 'table-gestion', id: 'table-charges' },
-        h('thead', {}, h('tr', {}, ['Libellé', 'Catégorie', 'Montant', 'Jour du mois', 'Ce mois-ci', ''].map((x, i) => h('th', { class: i === 2 ? 'nombre' : '', text: x })))),
+        h('thead', {}, h('tr', {}, ['Libellé', 'Catégorie', 'Montant', 'Jour du mois', 'Depuis', 'Ce mois-ci', ''].map((x, i) => h('th', { class: i === 2 ? 'nombre' : '', text: x })))),
         h('tbody', {}, d.recurrentes.map((r) => h('tr', { class: r.actif ? '' : 'inactif' },
           h('td', { text: r.libelle }),
           h('td', { text: Depenses.nomCategorie(r.categorie) }),
           h('td', { class: 'nombre', text: fmt(r.montant) }),
           h('td', { text: 'le ' + r.jour }),
-          h('td', { text: !r.actif ? 'Arrêtée' : creees.has(r.id) ? '✔ créée' : 'à créer' }),
+          h('td', { text: r.depuis ? Paie.libellePeriode(r.depuis).toLowerCase() : '' }),
+          h('td', { text: !r.actif ? 'Arrêtée' : r.depuis > periode ? 'pas encore' : aCreer.has(r.id) ? 'à créer' : '✔ créée' }),
           h('td', { class: 'actions' },
             h('button', { type: 'button', class: 'petit', text: 'Modifier', on: { click: () => formulaireCharge(r) } }),
             h('button', { type: 'button', class: 'petit danger', text: '×', on: { click: () => supprimerCharge(r) } })))))) :
@@ -434,22 +472,26 @@
 
   async function formulaireCharge(r) {
     const nouvelle = !r;
+    const moisCourant = Paie.periodeDe(aujourdhui());
     const valeurs = await formulaire({
       titre: nouvelle ? 'Nouvelle charge mensuelle' : 'Charge : ' + r.libelle,
-      valeurs: r ? Object.assign({}, r) : { libelle: '', categorie: 'loyer', montant: 0, jour: 5, actif: true },
+      aide: 'Le mois de départ sert à rattraper les mois passés : « Créer les charges manquantes » ajoute chaque mois oublié depuis ce mois-là (12 mois au plus).',
+      valeurs: Object.assign(r ? Object.assign({}, r) : { libelle: '', categorie: 'loyer', montant: 0, jour: 5, actif: true },
+        { debut: ((r && r.depuis) || moisCourant) + '-01' }),
       champs: [
         { cle: 'libelle', libelle: 'Libellé', type: 'texte', placeholder: 'Ex. Loyer du dépôt' },
         { cle: 'categorie', libelle: 'Catégorie', type: 'choix', demi: true, options: Depenses.CATEGORIES.map((c) => ({ valeur: c.id, texte: c.nom })) },
         { cle: 'montant', libelle: 'Montant par mois', type: 'montant', demi: true },
         { cle: 'jour', libelle: 'Jour du mois (1 à 28)', type: 'nombre', demi: true },
+        { cle: 'debut', libelle: 'À compter du mois de', type: 'date', demi: true },
         { cle: 'actif', libelle: 'Toujours en cours', type: 'case' }
       ],
-      verifier: (v) => (!v.libelle.trim() ? 'Indiquez le libellé.' : v.montant <= 0 ? 'Indiquez le montant.' : '')
+      verifier: (v) => (!v.libelle.trim() ? 'Indiquez le libellé.' : v.montant <= 0 ? 'Indiquez le montant.' : !v.debut ? 'Indiquez le mois de départ.' : '')
     });
     if (!valeurs) return;
     modifier((d) => {
       const fiche = { id: r ? r.id : Depenses.nouvelId('r'), libelle: valeurs.libelle.trim(), categorie: valeurs.categorie, montant: valeurs.montant,
-        jour: Calc.borner(Math.round(valeurs.jour) || 1, 1, 28), actif: valeurs.actif };
+        jour: Calc.borner(Math.round(valeurs.jour) || 1, 1, 28), actif: valeurs.actif, depuis: valeurs.debut.slice(0, 7) };
       const i = d.recurrentes.findIndex((x) => x.id === fiche.id);
       if (i >= 0) d.recurrentes[i] = fiche;
       else d.recurrentes.push(fiche);
@@ -463,11 +505,16 @@
     rendre();
   }
 
-  function creerCharges(periode) {
+  /** Crée toutes les charges manquantes (mois en cours et mois oubliés depuis le mois de départ). */
+  function creerCharges() {
+    const { manquants } = chargesManquantes();
     let n = 0;
-    modifier((d) => { n = Depenses.genererCharges(d, periode); });
+    modifier((d) => {
+      manquants.forEach((m) => { n += Depenses.genererCharges(d, m.periode, m.charges.map((r) => r.id)); });
+    });
     rendre();
-    notifier(pluriel(n, 'charge créée', 'charges créées') + ' pour ' + Paie.libellePeriode(periode).toLowerCase() + '.', 'succes');
+    const mois = manquants.map((m) => Paie.libellePeriode(m.periode).toLowerCase());
+    notifier(pluriel(n, 'charge créée', 'charges créées') + (mois.length ? ' (' + mois.join(', ') + ')' : '') + '.', 'succes');
   }
 
   // ------------------------------------------------------------------ Coût par chantier

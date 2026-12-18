@@ -96,7 +96,8 @@
   /** En-tête et cachet de l'entreprise : ceux des réglages (« Mon entreprise »), sinon emetteur.js. */
   function entreprise() {
     const e = reglages.entreprise || {};
-    const lignes = (v, defaut) => (Array.isArray(v) && v.length ? v.map(String) : defaut.slice());
+    // Une liste vidée volontairement reste vide ; défaut seulement si rien n'a jamais été réglé
+    const lignes = (v, defaut) => (Array.isArray(v) ? v.map(String) : defaut.slice());
     return {
       nom: typeof e.nom === 'string' ? e.nom : Emetteur.nom,
       lignes: lignes(e.lignes, Emetteur.lignes),
@@ -385,7 +386,9 @@
 
   function focaliserLigne(index, selecteur) {
     const tr = lignesDom()[index];
-    if (tr) $(selecteur || '.designation', tr).focus();
+    // Une ligne de titre n'a ni quantité ni prix : on se rabat sur sa désignation
+    const champ = tr && (($(selecteur || '.designation', tr)) || $('.designation', tr));
+    if (champ) champ.focus();
   }
 
   function ajouterLigne(apres, type) {
@@ -819,6 +822,12 @@
       // Texte imprimé modifié d'un clic (« RESTE À PAYER » → « NET À PAYER », titre de colonne…)
       if (cible.classList && cible.classList.contains('libelle-editable')) {
         const texte = cible.textContent.replace(/\s*\n\s*/g, ' ');
+        // Le texte n'est pas coupé pendant la frappe (le curseur sauterait) : on prévient seulement
+        const limite = cible.dataset.colonne ? Etat.MAX_TITRE_COLONNE : Etat.MAX_LIBELLE;
+        if (texte.length > limite && !cible.dataset.tropLong) {
+          cible.dataset.tropLong = '1';
+          notifier('Texte trop long : seuls les ' + limite + ' premiers caractères seront enregistrés.', 'erreur');
+        } else if (texte.length <= limite) delete cible.dataset.tropLong;
         if (cible.dataset.colonne) {
           magasin.modifier((doc) => {
             const c = doc.colonnes.find((x) => x.id === cible.dataset.colonne);
@@ -1574,6 +1583,7 @@
       titre.type = 'text';
       titre.value = c.titre;
       titre.placeholder = 'Titre de la colonne';
+      titre.maxLength = Etat.MAX_TITRE_COLONNE;
       titre.setAttribute('aria-label', 'Titre de la colonne ' + (i + 1));
       const largeur = creer('input', 'largeur-colonne');
       largeur.type = 'text';
@@ -1603,6 +1613,7 @@
       champ.dataset.cle = cle;
       champ.value = Etat.libelle(doc, cle);
       champ.placeholder = Etat.LIBELLES[cle];
+      champ.maxLength = Etat.MAX_LIBELLE;
       const retablir = creer('button', 'retablir', '↺');
       retablir.type = 'button';
       retablir.dataset.cle = cle;

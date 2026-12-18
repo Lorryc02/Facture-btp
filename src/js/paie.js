@@ -111,12 +111,12 @@
   function nouvelEmploye() {
     return {
       id: nouvelId('e'), nom: '', poste: '', telephone: '', cin: '', type: 'mensuel', salaireBase: 0, tauxJournalier: 0,
-      declare: false, personnesACharge: 0, dateEmbauche: '', actif: true, note: ''
+      declare: false, personnesACharge: 0, dateEmbauche: '', dateDepart: '', actif: true, note: ''
     };
   }
 
   function nouvelleAvance(employeId, date, montant, motif) {
-    return { id: nouvelId('a'), employeId, date, montant: Math.max(0, Math.round(montant) || 0), motif: motif || '', deductions: [] };
+    return { id: nouvelId('a'), employeId, date, montant: Math.max(0, Math.round(montant) || 0), motif: motif || '', deductions: [], cloturee: false };
   }
 
   // ---------------------------------------------------------------- Normalisation
@@ -126,12 +126,17 @@
     const c = objet(p.cotisations);
     const i = objet(p.irsa);
     const taux = (v, defaut) => Calc.borner(v === undefined ? defaut : Calc.lireDecimal(v), 0, 100);
-    const tranches = Array.isArray(i.tranches) && i.tranches.length
+    // Tranches toujours croissantes (une saisie dans le désordre est remise en ordre), une seule « au-delà »
+    const lues = Array.isArray(i.tranches) && i.tranches.length
       ? i.tranches.map(objet).map((t) => ({
         jusqua: t.jusqua === null || t.jusqua === undefined || t.jusqua === '' ? null : Calc.lireEntier(t.jusqua),
         taux: taux(t.taux, 0)
       }))
       : PARAMETRES_DEFAUT.irsa.tranches.map((t) => Object.assign({}, t));
+    const bornees = lues.filter((t) => t.jusqua !== null).sort((a, b) => a.jusqua - b.jusqua)
+      .filter((t, n, liste) => n === 0 || t.jusqua !== liste[n - 1].jusqua);
+    const auDela = lues.find((t) => t.jusqua === null);
+    const tranches = bornees.concat([auDela || { jusqua: null, taux: bornees.length ? bornees[bornees.length - 1].taux : 0 }]);
     return {
       joursOuvrables: Calc.borner(Calc.lireEntier(p.joursOuvrables === undefined ? 26 : p.joursOuvrables) || 26, 1, 31),
       cotisations: {
@@ -163,6 +168,7 @@
       declare: e.declare === true,
       personnesACharge: Calc.borner(Calc.lireEntier(e.personnesACharge), 0, 20),
       dateEmbauche: dateOk(e.dateEmbauche),
+      dateDepart: dateOk(e.dateDepart),
       actif: e.actif !== false,
       note: texte(e.note).slice(0, 500)
     };
@@ -178,7 +184,9 @@
       motif: texte(a.motif).slice(0, 200),
       deductions: (Array.isArray(a.deductions) ? a.deductions : []).map(objet)
         .filter((d) => /^\d{4}-\d{2}$/.test(d.periode))
-        .map((d) => ({ periode: d.periode, montant: Math.max(0, Calc.lireEntier(d.montant)) }))
+        .map((d) => ({ periode: d.periode, montant: Math.max(0, Calc.lireEntier(d.montant)) })),
+      // Clôturée : le reste ne sera plus déduit (remboursé autrement, ou abandonné au départ de l'employé)
+      cloturee: a.cloturee === true
     };
   }
 
@@ -200,7 +208,11 @@
     Object.entries(objet(p.paiements)).forEach(([id, v]) => {
       if (!idOk(id)) return;
       const o = objet(v);
-      paiements[id] = { paye: o.paye === true, payeLe: dateOk(o.payeLe) || null };
+      paiements[id] = {
+        paye: o.paye === true,
+        payeLe: dateOk(o.payeLe) || null,
+        montant: o.montant === null || o.montant === undefined ? null : Math.max(0, Calc.lireEntier(o.montant)) // net remis
+      };
     });
     const bulletins = {};
     Object.entries(objet(p.bulletins)).forEach(([id, b]) => { if (idOk(id) && b && typeof b === 'object') bulletins[id] = b; });
@@ -209,7 +221,9 @@
       saisies,
       paiements,
       bulletins,
-      valideeLe: dateOk(p.valideeLe) || null
+      valideeLe: dateOk(p.valideeLe) || null,
+      // Paramètres figés à la validation (taux imprimés sur les bulletins de ce mois)
+      parametres: p.parametres && typeof p.parametres === 'object' ? normaliserParametres(p.parametres) : null
     };
   }
 
@@ -229,10 +243,43 @@
 
   // ---------------------------------------------------------------- Calculs
 
-  /** Montant d'une avance pas encore déduit (sans compter les déductions de `periodeExclue`). */
+  /** Montant d'une avance pas encore déduit (sans compter les déductions de `periodeExclue`) ; 0 si clôturée. */
   function restantAvance(avance, periodeExclue) {
+    if (avance.cloturee) return 0;
     const deja = avance.deductions.filter((d) => d.periode !== periodeExclue).reduce((t, d) => t + d.montant, 0);
     return Math.max(0, avance.montant - deja);
+  }
+
+  /** Jours du lundi au samedi entre deux dates incluses (« AAAA-MM-JJ »). */
+  function joursOuvres(debut, fin) {
+    if (!debut || !fin || fin < debut) return 0;
+    let n = 0;
+    for (let t = Date.parse(debut + 'T12:00:00Z'); t <= Date.parse(fin + 'T12:00:00Z'); t += 86400000) {
+      if (new Date(t).getUTCDay() !== 0) n += 1;
+    }
+    return n;
+  }
+
+  const veille = (iso) => new Date(Date.parse(iso + 'T12:00:00Z') - 86400000).toISOString().slice(0, 10);
+  const lendemain = (iso) => new Date(Date.parse(iso + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
+
+  /**
+   * Jours ouvrés (lundi-samedi) du mois hors contrat : avant l'embauche et après le départ.
+   * Ils sont retirés du salaire mensuel comme des absences (embauche ou départ en cours de mois).
+   */
+  function joursHorsContrat(employe, periode) {
+    const debut = periode + '-01';
+    const fin = finPeriode(periode);
+    let n = 0;
+    if (employe.dateEmbauche && employe.dateEmbauche > debut) {
+      const avant = veille(employe.dateEmbauche);
+      n += joursOuvres(debut, avant < fin ? avant : fin);
+    }
+    if (employe.dateDepart && employe.dateDepart < fin) {
+      const apres = lendemain(employe.dateDepart);
+      n += joursOuvres(apres > debut ? apres : debut, fin);
+    }
+    return n;
   }
 
   /**
@@ -241,6 +288,13 @@
    */
   function calculerIrsa(baseImposable, irsa, personnesACharge) {
     if (!irsa || !irsa.actif || baseImposable <= 0) return 0;
+    // Seuil exonéré : les premières tranches à 0 % ; au-dessus, le minimum de perception s'applique toujours
+    let exonere = 0;
+    for (const tranche of irsa.tranches) {
+      if (tranche.taux > 0 || tranche.jusqua === null) break;
+      exonere = tranche.jusqua;
+    }
+    if (baseImposable <= exonere) return 0;
     let impot = 0;
     let bas = 0;
     for (const tranche of irsa.tranches) {
@@ -252,7 +306,6 @@
       bas = haut;
       if (haut === Infinity) break;
     }
-    if (impot <= 0) return 0;
     impot -= irsa.reductionParPersonne * (personnesACharge || 0);
     return Math.max(impot, irsa.minimum);
   }
@@ -275,12 +328,15 @@
     const p = parametres || normaliserParametres({});
     let base;
     let retenueAbsences = 0;
+    let horsContrat = 0;
     if (employe.type === 'journalier') {
       base = Calc.montantLigne(s.jours, employe.tauxJournalier);
     } else {
       base = employe.salaireBase;
+      horsContrat = Math.min(p.joursOuvrables, joursHorsContrat(employe, periode));
+      const jours = Math.min(p.joursOuvrables, s.absences + horsContrat);
       retenueAbsences = Calc.borner(
-        Calc.diviserArrondi(BigInt(employe.salaireBase) * BigInt(Calc.lireCentiemes(s.absences)), 100 * p.joursOuvrables), 0, base);
+        Calc.diviserArrondi(BigInt(employe.salaireBase) * BigInt(Calc.lireCentiemes(jours)), 100 * p.joursOuvrables), 0, base);
     }
     const primes = Math.max(0, Math.round(s.primes) || 0);
     const brut = base - retenueAbsences + primes;
@@ -289,7 +345,9 @@
     const cnapsEmployeur = employe.declare ? pourcentDe(brut, p.cotisations.cnapsEmployeur) : 0;
     const santeEmployeur = employe.declare ? pourcentDe(brut, p.cotisations.santeEmployeur) : 0;
     const irsa = employe.declare ? calculerIrsa(brut - cnaps - sante, p.irsa, employe.personnesACharge) : 0;
-    const autresRetenues = Math.max(0, Math.round(s.autresRetenues) || 0);
+    // Autres retenues : jamais plus que ce qui reste (le net ne devient pas négatif), l'excédent est signalé
+    const autresDemandees = Math.max(0, Math.round(s.autresRetenues) || 0);
+    const autresRetenues = Math.min(autresDemandees, Math.max(0, brut - cnaps - sante - irsa));
     const netAvantAvances = brut - cnaps - sante - irsa - autresRetenues;
 
     // Avances : dans l'ordre des dates, sans rendre le net négatif ; le reste est reporté
@@ -313,6 +371,7 @@
         salaireBase: employe.salaireBase, tauxJournalier: employe.tauxJournalier, cin: employe.cin, dateEmbauche: employe.dateEmbauche },
       jours: s.jours,
       absences: employe.type === 'journalier' ? 0 : s.absences,
+      horsContrat,
       base,
       retenueAbsences,
       primes,
@@ -321,6 +380,7 @@
       sante,
       irsa,
       autresRetenues,
+      retenuesNonAppliquees: autresDemandees - autresRetenues,
       netAvantAvances,
       avances: detailAvances.filter((a) => a.deduit > 0 || a.restantApres > 0),
       totalAvances,
@@ -336,9 +396,48 @@
   /** Employés concernés par un mois : actifs et embauchés au plus tard ce mois-là (+ ceux déjà figés). */
   function employesDuMois(donnees, periode) {
     const paie = donnees.paies[periode];
+    const debut = periode + '-01';
     const fin = finPeriode(periode);
-    return donnees.employes.filter((e) => (paie && paie.bulletins[e.id])
-      || (e.actif && (!e.dateEmbauche || e.dateEmbauche <= fin)));
+    // Un employé parti reste dans la paie de son dernier mois (jusqu'à sa date de départ),
+    // et dans tout mois où il a un bulletin figé ou une saisie
+    return donnees.employes.filter((e) => (paie && (paie.bulletins[e.id] || paie.saisies[e.id]))
+      || ((e.actif || (e.dateDepart && e.dateDepart >= debut))
+        && (!e.dateEmbauche || e.dateEmbauche <= fin)
+        && (!e.dateDepart || e.dateDepart >= debut)));
+  }
+
+  /**
+   * Avances telles qu'elles se présentent pour un mois : les déductions PROVISOIRES des mois
+   * antérieurs encore ouverts y sont ajoutées, dans l'ordre des mois, pour qu'une même avance
+   * ne soit jamais retenue deux fois (ex. décembre et janvier ouverts en même temps).
+   */
+  function avancesPour(donnees, periode) {
+    const ouverts = Object.keys(donnees.paies).filter((p) => p < periode && donnees.paies[p].statut !== 'validee'
+      && (Object.keys(donnees.paies[p].saisies).length || Object.keys(donnees.paies[p].paiements).length)).sort();
+    if (!ouverts.length || !donnees.avances.length) return donnees.avances;
+    const avances = donnees.avances.map((a) => Object.assign({}, a, { deductions: a.deductions.slice() }));
+    ouverts.forEach((p) => {
+      const paie = donnees.paies[p];
+      employesDuMois(donnees, p).forEach((employe) => {
+        const b = calculerBulletin(employe, paie.saisies[employe.id], avances, donnees.parametres, p);
+        b.avances.forEach((detail) => {
+          const avance = detail.deduit > 0 && avances.find((a) => a.id === detail.id);
+          if (avance) avance.deductions.push({ periode: p, montant: detail.deduit, provisoire: true });
+        });
+      });
+    });
+    return avances;
+  }
+
+  /** Mois antérieur commencé (paie saisie) mais pas validé : il doit être validé avant `periode`. */
+  function moisOuvertAvant(donnees, periode) {
+    return Object.keys(donnees.paies).filter((p) => p < periode && donnees.paies[p].statut !== 'validee'
+      && (Object.keys(donnees.paies[p].saisies).length || Object.keys(donnees.paies[p].paiements).length)).sort()[0] || null;
+  }
+
+  /** Mois postérieur déjà validé : il faut le rouvrir avant de rouvrir `periode`. */
+  function moisValideApres(donnees, periode) {
+    return Object.keys(donnees.paies).filter((p) => p > periode && donnees.paies[p].statut === 'validee').sort().pop() || null;
   }
 
   /**
@@ -348,10 +447,11 @@
   function calculerPaie(donnees, periode) {
     const paie = donnees.paies[periode] || normaliserPaie({});
     const validee = paie.statut === 'validee';
+    const avances = validee ? donnees.avances : avancesPour(donnees, periode);
     const lignes = employesDuMois(donnees, periode).map((employe) => {
       const bulletin = validee && paie.bulletins[employe.id]
         ? paie.bulletins[employe.id]
-        : calculerBulletin(employe, paie.saisies[employe.id], donnees.avances, donnees.parametres, periode);
+        : calculerBulletin(employe, paie.saisies[employe.id], avances, donnees.parametres, periode);
       const paiement = paie.paiements[employe.id] || { paye: false, payeLe: null };
       return { employe, saisie: Object.assign(saisieVide(), paie.saisies[employe.id] || {}), bulletin, paiement };
     }).filter((l) => !validee || paie.bulletins[l.employe.id]);
@@ -374,9 +474,14 @@
         chargesEmployeur: somme('cnapsEmployeur') + somme('santeEmployeur'),
         coutEmployeur: somme('coutEmployeur'),
         payes: lignes.filter((l) => l.paiement.paye).length,
-        netPaye: lignes.filter((l) => l.paiement.paye).reduce((t, l) => t + l.bulletin.net, 0)
+        netPaye: lignes.filter((l) => l.paiement.paye).reduce((t, l) => t + montantPaye(l), 0)
       }
     };
+  }
+
+  /** Montant réellement remis à l'employé (enregistré au moment où « Payé » est coché, sinon le net). */
+  function montantPaye(ligne) {
+    return ligne.paiement.montant === null || ligne.paiement.montant === undefined ? ligne.bulletin.net : ligne.paiement.montant;
   }
 
   /** Crée la paie d'un mois si besoin et la renvoie. */
@@ -406,15 +511,19 @@
     });
     paie.statut = 'validee';
     paie.valideeLe = dateValidation || Calc.dateIso(new Date());
+    paie.parametres = JSON.parse(JSON.stringify(donnees.parametres));
     return calculerPaie(donnees, periode);
   }
 
   /** Rouvre un mois validé : les bulletins redeviennent calculés et les déductions d'avances sont retirées. */
   function rouvrirPaie(donnees, periode) {
     const paie = paieDuMois(donnees, periode);
+    // Les employés figés dans ce mois y restent (même partis depuis) : on leur garde une saisie
+    Object.keys(paie.bulletins).forEach((id) => { if (!paie.saisies[id]) paie.saisies[id] = saisieVide(); });
     paie.statut = 'ouverte';
     paie.bulletins = {};
     paie.valideeLe = null;
+    paie.parametres = null;
     donnees.avances.forEach((a) => { a.deductions = a.deductions.filter((d) => d.periode !== periode); });
   }
 
@@ -424,16 +533,17 @@
       .filter((a) => !employeId || a.employeId === employeId)
       .map((a) => {
         const deduit = a.deductions.reduce((t, d) => t + d.montant, 0);
-        return Object.assign({}, a, { deduit, restant: Math.max(0, a.montant - deduit) });
+        return Object.assign({}, a, { deduit, restant: a.cloturee ? 0 : Math.max(0, a.montant - deduit) });
       })
       .sort((x, y) => (x.date < y.date ? 1 : x.date > y.date ? -1 : 0));
   }
 
-  /** Total des avances encore à déduire, par employé. */
+  /** Total des avances encore à déduire, par employé (employés encore présents ; avances non clôturées). */
   function avancesEnCours(donnees) {
     const parEmploye = {};
+    const presents = new Set(donnees.employes.filter((e) => e.actif).map((e) => e.id));
     listeAvances(donnees).forEach((a) => {
-      if (a.restant > 0) parEmploye[a.employeId] = (parEmploye[a.employeId] || 0) + a.restant;
+      if (a.restant > 0 && presents.has(a.employeId)) parEmploye[a.employeId] = (parEmploye[a.employeId] || 0) + a.restant;
     });
     return parEmploye;
   }
@@ -458,6 +568,12 @@
     normaliserEmploye,
     normaliserParametres,
     restantAvance,
+    joursOuvres,
+    joursHorsContrat,
+    avancesPour,
+    moisOuvertAvant,
+    moisValideApres,
+    montantPaye,
     calculerIrsa,
     calculerBulletin,
     employesDuMois,
