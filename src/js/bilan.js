@@ -5,7 +5,9 @@
  * Définitions :
  *  - chiffre d'affaires (CA) = factures de la période, montant hors taxes après remise ; une « facture
  *    suivante » (tirée d'une autre facture, même chantier) n'est pas recomptée ;
- *  - encaissé = factures marquées « payées » dans la période (montant net à payer) ;
+ *  - encaissé = factures marquées « payées » dans la période (montant net à payer) ; une facture
+ *    remplacée par une facture suivante ne compte que la différence avec celle-ci (ce qui a été
+ *    réglé entre les deux), pour que les « reste à payer » successifs ne s'additionnent pas ;
  *  - à encaisser = factures non payées, sauf celles remplacées par une facture suivante ;
  *  - charges = dépenses (hors versements de cotisations / IRSA) + salaires bruts + charges patronales ;
  *  - résultat estimé = CA − charges ;
@@ -87,6 +89,25 @@
 
   const factureSuivante = (d) => !!(d.origine && d.origine.type === 'facture');
 
+  /**
+   * Part propre de chaque facture (Map id → montant) : son net à payer, ou, pour une facture
+   * remplacée par une facture suivante, la différence avec le net à payer de celle-ci.
+   * Ex. reste 960 000 puis facture suivante 600 000 → 360 000 + 600 000 = 960 000 (pas 1 560 000).
+   */
+  function partsFactures(documents) {
+    const suivantes = new Map(); // facture d'origine → plus grand net à payer de ses factures suivantes
+    documents.forEach((d) => {
+      if (d.type !== 'facture' || !factureSuivante(d)) return;
+      suivantes.set(d.origine.id, Math.max(suivantes.has(d.origine.id) ? suivantes.get(d.origine.id) : 0, d.arrete || 0));
+    });
+    const parts = new Map();
+    documents.forEach((d) => {
+      if (d.type !== 'facture') return;
+      parts.set(d.id, suivantes.has(d.id) ? Math.max(0, (d.arrete || 0) - suivantes.get(d.id)) : (d.arrete || 0));
+    });
+    return parts;
+  }
+
   /** Devis dont une facture a été tirée. */
   function devisFactures(documents) {
     return new Set(documents.filter((d) => d.type === 'facture' && d.origine && d.origine.type === 'devis').map((d) => d.origine.id));
@@ -109,7 +130,8 @@
       net: factures.reduce((t, d) => t + (d.arrete || 0), 0)
     };
     const encaissees = documents.filter((d) => d.type === 'facture' && d.payee && dansPeriode(d.payeeLe, p.debut, p.fin));
-    const encaisse = encaissees.reduce((t, d) => t + (d.arrete || 0), 0);
+    const parts = partsFactures(documents);
+    const encaisse = encaissees.reduce((t, d) => t + parts.get(d.id), 0);
     const nonPayees = documents.filter((d) => d.type === 'facture' && !d.payee && !remplacees.has(d.id) && (d.arrete || 0) > 0 && d.date <= p.fin);
     const facturesDevis = devisFactures(documents);
     const devis = documents.filter((d) => d.type === 'devis' && dansPeriode(d.date, p.debut, p.fin));
@@ -237,5 +259,5 @@
     return liste;
   }
 
-  return { RETARD_JOURS, moisCouverts, salairesPeriode, calculer, serieAnnuelle, alertes };
+  return { RETARD_JOURS, moisCouverts, salairesPeriode, facturesRemplacees, partsFactures, calculer, serieAnnuelle, alertes };
 });

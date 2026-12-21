@@ -168,7 +168,7 @@ npm run icon         # régénère build/icon.ico
 ```
 
 Sous Linux : `xvfb-run -a npm run selftest -- --no-sandbox`.
-L'autotest vérifie aussi l'interface (200 contrôles : totaux, TVA, remise, acomptes, paiement,
+L'autotest vérifie aussi l'interface (203 contrôles : totaux, TVA, remise, acomptes, paiement,
 avec / sans modalités, lignes, frappe clavier réelle, textes modifiés, colonnes et titres ajoutés,
 enregistrement, historique, document de plusieurs pages, puis les modules Salaires, Dépenses et
 gaz, Bilan avec leurs rapports PDF et des captures d'écran `dist/selftest/ecran-*.png`). L'exécutable accepte la même option :
@@ -266,6 +266,9 @@ Pris sans pouvoir demander, à revoir si besoin :
   désignation garde au moins 20 % de la largeur. Une ligne-titre ne compte pas dans le total et
   n'a pas de numéro. Longueur : 300 caractères par texte, 120 par titre de colonne (un message
   prévient si on dépasse). Dans « Mon entreprise », des lignes d'en-tête effacées restent vides.
+  Un titre de colonne trop long passe à la ligne entre les mots ; si un mot seul ne tient pas,
+  sa police est réduite (jusqu'à 6 pt) : il n'est jamais masqué ni coupé au milieu. Quand la
+  place manque, « Personnaliser » indique la largeur réellement appliquée à une colonne ajoutée.
 - **Salaires — calculs** : mensuel = salaire de base − salaire × jours d'absence ÷ 26 (jours
   ouvrables, modifiable) + primes ; journalier = jours × taux + primes. Un employé « déclaré »
   paie CNaPS 1 % et santé 1 % (employeur : 13 % et 5 %, affichés pour information et comptés
@@ -283,6 +286,8 @@ Pris sans pouvoir demander, à revoir si besoin :
   validé bloque la validation du suivant) et se rouvrent dans l'ordre inverse. À la validation,
   les paramètres de paie sont figés avec les bulletins (un changement de taux ensuite ne modifie
   pas un mois validé). « Payé » ne se coche qu'après la validation et garde le montant remis.
+  Rouvrir un mois recalcule ses bulletins avec les salaires et paramètres actuels : la demande de
+  confirmation liste les nets qui changeraient.
 - **Avances** : déduites de la plus ancienne à la plus récente, sans jamais rendre le net
   négatif ; le reste est reporté au mois suivant. Elles ne sont « inscrites » (onglet Avances)
   qu'à la validation du mois ; avant, la déduction est provisoire et recalculée à chaque saisie.
@@ -298,7 +303,9 @@ Pris sans pouvoir demander, à revoir si besoin :
   compte le gaz **envoyé** sur ce chantier (au coût moyen), pas celui acheté.
   Une facture faite à partir d'une autre facture (facture d'acompte puis facture de solde) ne
   compte pas deux fois dans le chiffre d'affaires, et la facture remplacée ne reste pas « à
-  encaisser ». La trésorerie compte les salaires à la date où ils sont **payés**. La catégorie
+  encaisser ». Payée, une facture remplacée ne compte dans l'encaissé que pour la différence avec
+  la suivante (ce qui a été réglé entre les deux) : l'encaissé d'un chantier ne dépasse jamais son
+  total. Même règle pour le résumé de l'Historique. La trésorerie compte les salaires à la date où ils sont **payés**. La catégorie
   « Cotisations sociales et IRSA versées » n'est pas ajoutée aux charges (déjà comptées dans les
   salaires) : elle sert à suivre les versements.
 - **Gaz** : types proposés « Bonbonne 12,5 kg » (seuil 3) et « Bonbonne 35 kg » (seuil 2), prix
@@ -313,6 +320,9 @@ Pris sans pouvoir demander, à revoir si besoin :
   bouton crée les mois manquants depuis ce mois-là (12 mois en arrière au plus) ; une dépense de
   charge supprimée par erreur redevient « à créer ». Une charge enregistrée avant cette version,
   sans mois de départ, ne concerne que le mois en cours.
+- **Export Excel** : fichier CSV séparé par des points-virgules, quantités avec une virgule
+  décimale (« 2,5 »), comme l'attend Excel en français. Les noms de dossiers de sauvegarde
+  portent la date et l'heure locales.
 - **Enregistrement des salaires et dépenses** : automatique, 0,6 s après chaque modification
   (pas de bouton « Enregistrer »), et forcé à la fermeture ; une copie par jour est gardée
   (30 jours). Un fichier abîmé n'est jamais écrasé : il est mis de côté

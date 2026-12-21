@@ -13,7 +13,7 @@
   const fmt = (n) => Calc.formaterMontant(n);
   const donnees = () => Gestion.depenses;
   const modifier = (mutateur) => Gestion.modifier('depenses', mutateur);
-  const etat = { onglet: 'depenses', mode: 'mois', periode: Paie.periodeDe(aujourdhui()), annee: aujourdhui().slice(0, 4), categorie: '' };
+  const etat = { onglet: 'depenses', mode: 'mois', periode: Paie.periodeDe(aujourdhui()), annee: aujourdhui().slice(0, 4), categorie: '', recherche: '' };
   let chantiersDocuments = []; // noms de clients et objets des devis / factures (suggestions)
 
   // ------------------------------------------------------------------ Période
@@ -83,12 +83,16 @@
     const max = Math.max(1, ...t.parCategorie.map((c) => c.total));
 
     const recherche = h('input', { type: 'search', class: 'recherche', placeholder: 'Rechercher (libellé, chantier, fournisseur, montant…)', autocomplete: 'off' });
+    recherche.value = etat.recherche; // gardée quand on change de catégorie ou de période
     const corps = h('tbody', {}, liste.map(ligneDepense));
     // Filtre instantané : on masque les lignes, rien n'est recréé pendant la frappe
-    recherche.addEventListener('input', () => {
+    const filtrer = () => {
       const q = recherche.value.trim().toLowerCase();
+      etat.recherche = recherche.value;
       Array.from(corps.children).forEach((tr) => { tr.hidden = !!q && !tr.dataset.recherche.includes(q); });
-    });
+    };
+    recherche.addEventListener('input', filtrer);
+    filtrer();
     const categories = h('select', { 'aria-label': 'Catégorie', on: { change: (e) => { etat.categorie = e.target.value; rendre(); } } },
       h('option', { value: '', text: 'Toutes les catégories' }),
       Depenses.CATEGORIES.map((c) => h('option', { value: c.id, text: c.nom, selected: etat.categorie === c.id })));
@@ -325,6 +329,12 @@
       return Math.min(stockAu(v.typeId, date), stockAu(v.typeId, date > aujourdhui() ? date : aujourdhui()));
     };
     const nomType = (id) => (d.gaz.types.find((t) => t.id === id) || type).nom;
+    // Coût annoncé = part de la valeur du stock, calculée comme à l'enregistrement (pas d'écart d'arrondi)
+    const coutSortie = (v) => {
+      const s = Depenses.stockGaz(d, v.date || aujourdhui()).find((x) => x.type.id === v.typeId);
+      if (!s || s.stock <= 0 || v.nombre <= 0) return Math.round(Math.max(0, v.nombre) * Depenses.coutMoyen(d, v.typeId));
+      return v.nombre >= s.stock ? s.valeurStock : Math.round(s.valeurStock * v.nombre / s.stock);
+    };
     const valeurs = await formulaire({
       titre: 'Sortie de gaz vers un chantier',
       aide: 'Les bonbonnes envoyées sur un chantier sortent du stock ; leur coût (au prix moyen d’achat) est compté pour ce chantier.',
@@ -337,7 +347,7 @@
         { cle: 'note', libelle: 'Note (facultatif)', type: 'texte' },
         { cle: 'apres', libelle: 'Stock après la sortie', type: 'calcule',
           calcul: (v) => Calc.formaterPourcent(Math.round((stock(v.typeId) - v.nombre) * 100) / 100) + ' bonbonne(s) — coût pour le chantier : '
-            + montantAr(Math.round(v.nombre * Depenses.coutMoyen(d, v.typeId))) }
+            + montantAr(coutSortie(v)) }
       ],
       verifier: (v) => {
         if (v.nombre <= 0) return 'Indiquez le nombre de bonbonnes.';
@@ -542,13 +552,15 @@
       notifier('Aucune dépense à exporter.', 'erreur');
       return;
     }
+    // Excel en français : virgule décimale (« 2,5 » et non « 2.5 », lu comme une date ou du texte)
+    const decimal = (n) => (n === null || n === undefined ? '' : String(n).replace('.', ','));
     const champ = (v) => {
       const t = String(v === null || v === undefined ? '' : v);
       return /[;"\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
     };
     const lignes = [['Date', 'Catégorie', 'Libellé', 'Chantier', 'Fournisseur', 'Quantité', 'Prix unitaire', 'Montant', 'Paiement', 'Justificatif', 'Note']]
       .concat(liste.map((x) => [dateCourte(x.date), Depenses.nomCategorie(x.categorie), x.libelle, x.chantier, x.fournisseur,
-        x.gaz ? x.gaz.nombre : (x.quantite === null ? '' : x.quantite), x.prixUnitaire || '', x.montant,
+        decimal(x.gaz ? x.gaz.nombre : x.quantite), x.prixUnitaire || '', x.montant,
         (Depenses.MODES.find((m) => m.id === x.mode) || {}).nom || '', x.justificatif, x.note]));
     racine.devisPro.exporterCsv('Depenses-' + bornes().libelle.replace(/\s+/g, '-') + '.csv',
       lignes.map((l) => l.map(champ).join(';')).join('\r\n') + '\r\n').then((r) => {

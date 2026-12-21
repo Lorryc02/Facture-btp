@@ -154,6 +154,7 @@
       const c = doc.colonnes.find((x) => x.id === e.dataset.colonne);
       if (c) majTexte(e, c.titre);
     });
+    ajusterEntetes();
   }
 
   /** « ACOMPTE N° » + 1 → « ACOMPTE N°1 » ; un texte qui ne finit pas par « ° » prend une espace. */
@@ -338,9 +339,31 @@
     el.blocFin.replaceChildren(derniere);
     rafraichirCalculs();
     lignesDom().forEach(ajusterLigne);
+    ajusterEntetes();
   }
 
   const lignesDom = () => $$('tr.ligne', el.tableau);
+
+  /**
+   * Titre de colonne trop long pour sa case : il passe à la ligne entre les mots, et sa police est
+   * réduite par paliers si un mot seul ne tient pas (jamais coupé au milieu d'un mot ni masqué).
+   */
+  function ajusterEntetes() {
+    $$('th', el.enteteTableau).forEach((th) => {
+      if (!th.clientWidth) return; // page masquée (autre module) : refait à son affichage
+      const texte = $('[data-libelle], .libelle-editable', th);
+      if (!texte) return;
+      // Le texte peut mordre sur la petite marge intérieure (0,3 mm), comme « QUANTITE » sur le modèle
+      const plage = document.createRange();
+      plage.selectNodeContents(texte);
+      const deborde = () => plage.getBoundingClientRect().width > th.clientWidth - 0.5;
+      th.style.fontSize = '';
+      for (const taille of [8, 7.5, 7, 6.5, 6]) {
+        if (!deborde()) return;
+        th.style.fontSize = taille + 'pt';
+      }
+    });
+  }
 
   /**
    * Une valeur trop longue pour sa case (prix à 9 chiffres, quantité de 10 000, « Rouleau »…)
@@ -828,6 +851,7 @@
           cible.dataset.tropLong = '1';
           notifier('Texte trop long : seuls les ' + limite + ' premiers caractères seront enregistrés.', 'erreur');
         } else if (texte.length <= limite) delete cible.dataset.tropLong;
+        if (cible.closest('thead')) ajusterEntetes();
         if (cible.dataset.colonne) {
           magasin.modifier((doc) => {
             const c = doc.colonnes.find((x) => x.id === cible.dataset.colonne);
@@ -1342,9 +1366,13 @@
     // Résumé des documents affichés
     const lesFactures = visibles.filter((d) => d.type === 'facture');
     const lesDevis = visibles.filter((d) => d.type === 'devis');
-    const somme = (liste) => liste.reduce((total, d) => total + d.arrete, 0);
-    const payees = lesFactures.filter((d) => d.payee);
-    const aEncaisser = lesFactures.filter((d) => !d.payee);
+    // Factures en chaîne (facture suivante) : chaque facture ne compte que sa part propre (bilan.js),
+    // une facture remplacée est réputée réglée jusqu'à la suivante
+    const parts = Bilan.partsFactures(documentsListes);
+    const remplacees = Bilan.facturesRemplacees(documentsListes);
+    const somme = (liste) => liste.reduce((total, d) => total + (parts.has(d.id) ? parts.get(d.id) : d.arrete), 0);
+    const payees = lesFactures.filter((d) => d.payee || remplacees.has(d.id));
+    const aEncaisser = lesFactures.filter((d) => !d.payee && !remplacees.has(d.id));
     const resume = [pluriel(visibles.length, 'document affiché', 'documents affichés')];
     if (lesFactures.length) {
       resume.push(pluriel(lesFactures.length, 'facture', 'factures') + ' : ' + montantAr(somme(lesFactures))
@@ -1590,7 +1618,7 @@
       largeur.inputMode = 'numeric';
       largeur.value = String(c.largeur);
       largeur.setAttribute('aria-label', 'Largeur de la colonne ' + (i + 1) + ' en %');
-      const unite = creer('span', 'unite', '% de la largeur');
+      const unite = creer('span', 'unite largeur-effective', '% de la largeur');
       const bouton = (action, texte, titreBouton) => {
         const b = creer('button', '', texte);
         b.type = 'button';
@@ -1602,6 +1630,7 @@
         bouton('droite', '→', 'Déplacer vers la droite'), bouton('retirer', '×', 'Retirer la colonne'));
       return ligne;
     }));
+    majLargeursEffectives();
     $('#perso-aucune-colonne').hidden = doc.colonnes.length > 0;
     $('#perso-ajouter-colonne').disabled = doc.colonnes.length >= Etat.MAX_COLONNES;
 
@@ -1623,10 +1652,24 @@
     }));
   }
 
+  /** Largeur demandée réduite faute de place (la désignation garde 20 %) : on l'indique. */
+  function majLargeursEffectives() {
+    const effectives = new Map(colonnesTableau(magasin.doc).filter((c) => c.cle === 'extra').map((c) => [c.colonne.id, c.largeur]));
+    $$('#perso-colonnes .ligne-colonne').forEach((ligne) => {
+      const c = magasin.doc.colonnes.find((x) => x.id === ligne.dataset.id);
+      const effective = effectives.get(ligne.dataset.id);
+      const reduite = c && effective !== undefined && effective < c.largeur;
+      $('.largeur-effective', ligne).textContent = reduite
+        ? '% demandés → ' + Calc.formaterPourcent(effective) + ' % appliqués (place limitée)'
+        : '% de la largeur';
+    });
+  }
+
   function brancherPersonnaliser() {
     const masquer = (cle, coche) => {
       magasin.modifier((d) => { d.masquer[cle] = !coche; }, 'structure');
       afficherLignes();
+      majLargeursEffectives(); // masquer N° ou UNITE libère de la place
     };
     $('#perso-num').addEventListener('change', (e) => masquer('num', e.target.checked));
     $('#perso-unite').addEventListener('change', (e) => masquer('unite', e.target.checked));
@@ -1650,6 +1693,7 @@
       }, 'structure');
       e.target.value = String(largeur);
       afficherLignes();
+      majLargeursEffectives();
     });
     colonnes.addEventListener('click', (e) => {
       const bouton = e.target.closest('button[data-action]');
@@ -2241,6 +2285,8 @@
     reglages = await Stockage.lireReglages();
     construireEntete(); // en-tête et cachet de « Mon entreprise » (sinon ceux d'origine)
     await Gestion.charger(); // salaires, dépenses et gaz
+    // Retour à la page du document : les cases mesurées pendant qu'elle était masquée sont réajustées
+    Modules.inscrire('documents', { activer: () => { lignesDom().forEach(ajusterLigne); ajusterEntetes(); } });
     Modules.demarrer();
 
     if (modeSelftest) {
@@ -2692,6 +2738,32 @@
       verifier('Remarque imprimée', !el.blocRemarque.classList.contains('vide'), 'bloc masqué');
       const exportLibre = await api.selftest.exporter('apercu-personnalise');
       verifier('Document personnalisé : une page', exportLibre && exportLibre.pages === 1, 'pages : ' + (exportLibre && exportLibre.pages));
+
+      // Titres de colonnes longs : jamais masqués ni coupés au milieu d'un mot
+      const plageDe = (element) => {
+        const r = document.createRange();
+        r.selectNodeContents(element);
+        return r;
+      };
+      const entierementVisible = (element) => plageDe(element).getBoundingClientRect().width <= element.closest('th').clientWidth + 0.5;
+      const titrePu = $('[data-libelle="colPu"]', el.enteteTableau);
+      titrePu.focus();
+      document.getSelection().selectAllChildren(titrePu);
+      await api.selftest.taper('PRIX UNITAIRE HT (Ar)');
+      await deuxImages();
+      titrePu.blur();
+      egal('Titre de colonne long : texte gardé', magasin.doc.libelles.colPu, 'PRIX UNITAIRE HT (Ar)');
+      verifier('Titre de colonne long : entièrement visible (retour à la ligne)', entierementVisible(titrePu) && plageDe(titrePu).getClientRects().length >= 2,
+        plageDe(titrePu).getBoundingClientRect().width + ' / ' + titrePu.closest('th').clientWidth);
+      const titreLibre = $('.libelle-editable[data-colonne]', el.enteteTableau);
+      titreLibre.focus();
+      document.getSelection().selectAllChildren(titreLibre);
+      await api.selftest.taper('LOCALISATION');
+      await deuxImages();
+      titreLibre.blur();
+      verifier('Titre de colonne : un mot trop long n’est jamais coupé (police réduite)',
+        plageDe(titreLibre).getClientRects().length === 1 && entierementVisible(titreLibre),
+        plageDe(titreLibre).getClientRects().length + ' ligne(s), ' + titreLibre.closest('th').style.fontSize);
 
       // --- Modules de gestion : salaires, avances, dépenses, gaz, bilan (autotest-gestion.js)
       await AutotestGestion.lancer({ verifier, egal, attendre, deuxImages, texte, taper: api.selftest.taper });

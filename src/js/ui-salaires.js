@@ -255,8 +255,19 @@
         { libelle: 'Y aller', action: () => { etat.periode = apres; etat.onglet = 'paie'; rendre(); } });
       return;
     }
+    // Essai sur une copie : quels nets changeraient (salaire ou paramètres modifiés depuis la validation) ?
+    const figee = Paie.calculerPaie(donnees(), etat.periode);
+    const essai = JSON.parse(JSON.stringify(donnees()));
+    Paie.rouvrirPaie(essai, etat.periode);
+    const recalculee = Paie.calculerPaie(essai, etat.periode);
+    const changements = figee.lignes.map((l) => {
+      const r = recalculee.lignes.find((x) => x.employe.id === l.employe.id);
+      return r && r.bulletin.net !== l.bulletin.net ? l.employe.nom + ' : ' + montantAr(l.bulletin.net) + ' → ' + montantAr(r.bulletin.net) : '';
+    }).filter(Boolean);
     const ok = await confirmer('Rouvrir la paie de ' + Paie.libellePeriode(etat.periode).toLowerCase() + ' ?',
-      'Les bulletins redeviennent modifiables et les déductions d’avances de ce mois sont annulées (elles seront recalculées).', 'Rouvrir');
+      'Les bulletins redeviennent modifiables et sont recalculés avec les salaires et paramètres ACTUELS ; les déductions d’avances de ce mois sont annulées (elles seront recalculées).'
+      + (changements.length ? ' Attention, des nets à payer changeront : ' + changements.slice(0, 5).join(' ; ') + (changements.length > 5 ? '…' : '') + '.' : ''),
+      'Rouvrir');
     if (!ok) return;
     modifier((d) => Paie.rouvrirPaie(d, etat.periode));
     rendre();

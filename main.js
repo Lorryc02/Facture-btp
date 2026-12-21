@@ -82,6 +82,14 @@ async function lireJson(chemin, defaut) {
   }
 }
 
+/** Date et heure LOCALES pour un nom de fichier : 2026-12-21-14h05 (avec les secondes : 2026-12-21-14h05m09). */
+function horodatageLocal(secondes) {
+  const t = new Date();
+  const d2 = (n) => String(n).padStart(2, '0');
+  return t.getFullYear() + '-' + d2(t.getMonth() + 1) + '-' + d2(t.getDate()) + '-' + d2(t.getHours()) + 'h' + d2(t.getMinutes())
+    + (secondes ? 'm' + d2(t.getSeconds()) : '');
+}
+
 /** Un identifiant de document ne contient que lettres, chiffres, - et _ (pas de chemin). */
 function verifierId(id) {
   if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(id)) {
@@ -215,7 +223,7 @@ ipcMain.handle('gestion:lire', async (_e, nom) => {
   } catch {
     // On continue : fichier abîmé
   }
-  const horodatage = new Date().toISOString().slice(0, 19).replace('T', '-').replace(/:/g, 'h');
+  const horodatage = horodatageLocal(true);
   const misDeCote = path.join(dossierGestion(), nom + '.illisible-' + horodatage + '.json');
   try {
     await fsp.rename(chemin, misDeCote);
@@ -267,7 +275,7 @@ ipcMain.handle('sauvegarde:exporter', async () => {
     properties: ['openDirectory', 'createDirectory']
   });
   if (choix.canceled || !choix.filePaths || !choix.filePaths[0]) return null;
-  const horodatage = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', 'h');
+  const horodatage = horodatageLocal(false);
   const destination = path.join(choix.filePaths[0], 'DevisPro-sauvegarde-' + horodatage);
   await fsp.mkdir(destination, { recursive: true });
   let elements = 0;

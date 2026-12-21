@@ -105,3 +105,21 @@ test('factures en chaîne comptées une fois ; versements de cotisations hors ch
   assert.equal(b.charges, b.depenses.total - 70000 + b.salaires.brut + b.salaires.chargesEmployeur);
   assert.ok(!Bilan.alertes(c).some((a) => /n° 49/.test(a.texte)), 'f2 remplacée : plus d’alerte de retard');
 });
+
+test('encaissé : une facture suivante ne fait pas recompter le reste à payer de la précédente', () => {
+  // Échéancier 20 / 30 / 50 sur 1 200 000 TTC : reste 960 000, puis facture suivante 600 000
+  const documents = [
+    { id: 'a1', type: 'facture', numero: '60', date: '2026-12-01', ht: 1000000, remise: 0, total: 1200000, arrete: 960000, payee: true, payeeLe: '2026-12-05' },
+    { id: 'a2', type: 'facture', numero: '61', date: '2026-12-10', ht: 1000000, remise: 0, total: 1200000, arrete: 600000, payee: true, payeeLe: '2026-12-20',
+      origine: { id: 'a1', type: 'facture', numero: '60' } }
+  ];
+  const parts = Bilan.partsFactures(documents);
+  assert.equal(parts.get('a1'), 360000, 'réglé entre les deux factures (acompte 2)');
+  assert.equal(parts.get('a2'), 600000);
+  const c = contexte();
+  const b = Bilan.calculer(Object.assign({}, c, { documents, debut: '2026-12-01', fin: '2026-12-31' }));
+  assert.equal(b.ventes.ht, 1000000);
+  assert.equal(b.encaisse, 960000, 'jamais plus que le total du chantier');
+  assert.ok(b.encaisse <= b.ventes.ttc);
+  assert.equal(b.aEncaisser, 0);
+});

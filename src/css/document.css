@@ -250,8 +250,16 @@ input.champ.numero {
   font-size: 8.5pt;
   font-weight: bold;
   text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
+  /* Titre trop long : retour à la ligne entre les mots seulement (police réduite par app.js
+     si un mot seul ne tient pas) ; rien n'est masqué */
+  white-space: normal;
+  line-height: 1.15;
+}
+
+.tableau th .libelle-editable,
+.tableau th [data-libelle] {
+  overflow-wrap: normal; /* Chromium coupe les mots d'un texte modifiable par défaut */
+  word-break: normal;
 }
 
 .tableau td {
@@ -282,8 +290,6 @@ input.champ.numero {
 
 .tableau th.th-extra {
   position: relative;
-  white-space: normal;
-  line-height: 1.15;
 }
 
 /* Titre de section : texte en gras sur toute la largeur, sans montant */
